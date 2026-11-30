@@ -16,6 +16,7 @@ import {
 import type { RemoteServerUpdateEntry } from '../../../../../shared/remote-runtime/host-updates/remote-server-update-coordinator'
 import type { RemoteServerUpdateCheck } from '@/store/slices/runtime-host-updates/remote-server-updates'
 import { remoteServerUpdateCheckCovers } from '@/store/slices/runtime-host-updates/remote-server-update-check-coverage'
+import { pairingRevisionOf } from '@/store/slices/runtime-status/runtime-environment-peer-replacement'
 import type { UpdateCheckOptions } from '../../../../../shared/updater/update-status-types'
 import { SearchableSetting } from '../section-layout/SearchableSetting'
 import { AboutDisclosureRow } from './AboutDisclosureRow'
@@ -65,6 +66,7 @@ export function GeneralRemoteServerUpdates(): React.JSX.Element | null {
   const checking = useAppStore((state) => state.remoteServerUpdatesChecking)
   const running = useAppStore((state) => state.remoteServerUpdatesRunning)
   const revision = useAppStore((state) => state.remoteServerUpdatesCheckRevision)
+  const runtimeEnvironments = useAppStore((state) => state.runtimeEnvironments)
   const refresh = useAppStore((state) => state.refreshRemoteServerUpdates)
   const start = useAppStore((state) => state.startRemoteServerUpdates)
   const setDialogOpen = useAppStore((state) => state.setRemoteServerUpdateDialogOpen)
@@ -120,10 +122,21 @@ export function GeneralRemoteServerUpdates(): React.JSX.Element | null {
   const busy = checking || running
   const authorizedCheck =
     snapshot.phase === 'ready' && snapshot.check.revision === revision ? snapshot.check : null
-  // Start's rule: actionable, and observed by the check it is bound to. Rows, counts, the header
-  // action and the Restart question all use it, so none offers a server Start would skip.
+  // Start's rule: actionable, and observed by the check it is bound to on the pairing the server
+  // has now. Rows, counts, the header action and the Restart question all use it, so none offers
+  // a server Start would skip.
+  const pairingById = authorizedCheck?.checkedPairingsByEnvironmentId
+    ? new Map(
+        runtimeEnvironments.map((environment) => [environment.id, pairingRevisionOf(environment)])
+      )
+    : null
   const startable = (entry: RemoteServerUpdateEntry): boolean =>
-    actionable(entry) && remoteServerUpdateCheckCovers(authorizedCheck, entry.environmentId)
+    actionable(entry) &&
+    remoteServerUpdateCheckCovers(
+      authorizedCheck,
+      entry.environmentId,
+      pairingById?.get(entry.environmentId) ?? null
+    )
   const eligible = entries.filter(startable)
   const updatesBlocked = busy || !authorizedCheck
   // The compact header has one control. If its check failed or went stale, offer a fresh check.
