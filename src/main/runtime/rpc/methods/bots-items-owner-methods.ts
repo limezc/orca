@@ -16,10 +16,8 @@ import {
   BotItemsOwnerStatus
 } from '../../../../shared/rpc-contract/bots-items-params'
 import { BotItemError } from '../../../bots/bot-item-error'
-import {
-  mergeBotItemActivityMarks,
-  sameBotItemActivityMarks
-} from '../../../../shared/bots/bot-item-activity-marks'
+import type { BotItemActivityMark } from '../../../../shared/bots/bot-item-activity-marks'
+import type { Bot } from '../../../../shared/bot-types'
 import type { BotItemRecord } from '../../../bots/bot-items-schema'
 import type { BotItemsRemote } from '../../../bots/bot-items-ops'
 import { defineMethod } from '../core'
@@ -217,6 +215,30 @@ const SNOOZE = defineMethod({
   }
 })
 
+/** An event id a read-state call names, such as e41: a safe positive integer, or refused before anything is read. */
+function readEventId(value: string, field: string): number {
+  const match = /^e(\d+)$/.exec(value)
+  const id = match ? Number(match[1]) : Number.NaN
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    throw new BotItemError('invalid_argument', `${field} takes an event id such as e41.`)
+  }
+  return id
+}
+
+/** The bot's cursor and marks after a read-state call, so a client adopts both at once. */
+function readStateReply(bot: Bot): {
+  seenEventId: string
+  marks: Record<string, BotItemActivityMark>
+} {
+  return {
+    seenEventId: botItemEventId(bot.itemsSeen ?? 0),
+    marks: bot.itemActivityMarks ?? {}
+  }
+}
+
+// A visit raises the bot's read cursor only as far as its oldest unread Needs you item, and compacts its marks;
+// an explicit `seenEventId` is capped there too; `readAll` is Mark all read, up to an event the client showed.
+// One cursor per bot in its settings, so the desktop and a paired phone agree.
 const OPENED = defineMethod({
   name: 'bots.items.owner.opened',
   permission: 'workspace',
@@ -224,46 +246,43 @@ const OPENED = defineMethod({
   handler: async (params, context) => {
     botItemOwnerActor(context)
     const { runtime } = context
-    const requested =
-      params.seenEventId !== undefined ? parseBotItemEventId(params.seenEventId) : null
-    if (params.seenEventId !== undefined && requested === null) {
-      throw new BotItemError('invalid_argument', 'seenEventId takes an event id such as e41.')
+    if (params.seenEventId !== undefined && params.readAll) {
+      throw new BotItemError('invalid_argument', 'Send seenEventId or readAll, not both.')
     }
-    const latest = await runtime.botItems.store().latestEventId(params.botId)
-    const target = requested !== null ? Math.min(requested, latest) : latest
-    const saved = runtime.bots.list().find((bot) => bot.id === params.botId)?.itemsSeen ?? 0
-    // One cursor per bot in its settings, so the desktop and a paired phone agree.
-    const seen =
-      target > saved
-        ? ((
-            await runtime.bots.update(params.botId, (bot) => ({
-              itemsSeen: Math.max(bot.itemsSeen ?? 0, target)
-            }))
-          ).itemsSeen ?? target)
-        : saved
-    return { seenEventId: botItemEventId(seen) }
+    let seenEventId: number | undefined
+    if (params.seenEventId !== undefined) {
+      const requested = parseBotItemEventId(params.seenEventId)
+      if (requested === null) {
+        throw new BotItemError('invalid_argument', 'seenEventId takes an event id such as e41.')
+      }
+      seenEventId = requested
+    }
+    const readAll = params.readAll
+      ? { through: readEventId(params.readAll.through, 'readAll.through') }
+      : undefined
+    const bot = await runtime.botItems.reads.edit(params.botId, {
+      ...(seenEventId !== undefined ? { seenEventId } : {}),
+      ...(readAll ? { readAll } : {}),
+      ...(readAll && params.intent ? { intent: params.intent } : {})
+    })
+    return readStateReply(bot)
   }
 })
 
-// Activity's read / clear / unread per item, kept on the bot so the desktop, a paired desktop and the phone agree.
+// Activity's read / clear / unread per item, kept on the bot so the desktop, a paired desktop and the phone
+// agree; the cursor moves with them, up to the oldest item still unread.
 const MARK = defineMethod({
   name: 'bots.items.owner.mark',
   permission: 'workspace',
   params: BotItemsOwnerMark,
   handler: async (params, context) => {
     botItemOwnerActor(context)
-    const bot = await context.runtime.bots.update(params.botId, (current) => {
-      const marks = mergeBotItemActivityMarks(
-        current.itemActivityMarks,
-        params.marks,
-        current.itemsSeen ?? 0
-      )
-      // Nothing changed: no bot write, and no bot notice making every client re-read the list.
-      return sameBotItemActivityMarks(current.itemActivityMarks ?? {}, marks)
-        ? null
-        : { itemActivityMarks: marks }
+    const { runtime } = context
+    const bot = await runtime.botItems.reads.edit(params.botId, {
+      marks: params.marks,
+      ...(params.intent ? { intent: params.intent } : {})
     })
-    return { marks: bot.itemActivityMarks ?? {} }
+    return readStateReply(bot)
   }
 })
 

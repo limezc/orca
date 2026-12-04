@@ -14,6 +14,7 @@ import { BotAvatarColorSchema } from './bot-avatar-color'
 import { BotStoredOutfitSchema } from './bot-avatar-outfit'
 import { BOT_AGENT_SUCCESSORS, BOT_RETIRED_AGENTS, isBotRetiredAgent } from './bot-retired-agents'
 import { lazyZodSchema } from '../schema/lazy-zod-schema'
+import { normalizeBotItemActivityMarksByUid } from './bot-item-activity-marks'
 
 /** Native-chat agents a bot cannot run on yet; each waits on a live check of its preamble delivery. */
 export const BOT_HELD_BACK_AGENTS = [] as const
@@ -211,16 +212,27 @@ export const BotSchema = lazyZodSchema(() =>
     itemsSeen: z.number().int().nonnegative().optional().catch(undefined),
     /** Activity's read / clear / unread marks on its Needs you items, by item uid, shared by every device
      *  its owner uses. Older hosts drop it. */
+    // Each entry is salvaged on its own: one bad mark never loses the rest.
     itemActivityMarks: z
-      .record(
-        z.string().min(1),
-        z
-          .object({
+      .preprocess(
+        normalizeBotItemActivityMarksByUid,
+        z.record(
+          z.string().min(1),
+          z.object({
             seen: z.number().int().positive().optional(),
             cleared: z.number().int().positive().optional(),
             unread: z.number().int().positive().optional()
           })
-          .strict()
+        )
+      )
+      .optional()
+      .catch(undefined),
+    /** Each owner client's newest read-state call this host applied, by client, at most 8: a Mark all read
+     *  older than one of its own client's calls is refused. Host-only; never listed to clients. */
+    itemIntentFence: z
+      .record(
+        z.string().min(1).max(64),
+        z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
       )
       .optional()
       .catch(undefined),

@@ -6,13 +6,36 @@ import { allLinks } from '../external-conversations/external-conversation-links'
 import type { RuntimeStore } from '../runtime/construction/runtime-store-contract'
 import { createCanonicalOrcaSessionResolver } from '../runtime/orchestration/addressing/session-lineage/canonical-orca-session-id'
 import { readAgentSessionRecordStore } from '../runtime/orchestration/addressing/session-lineage/structured-session-lineage'
-import { BotItemsHost, type BotItemsHostDeps } from './bot-items-runtime'
+import { BotItemsHost, warn, type BotItemsHostDeps } from './bot-items-runtime'
+import { BotItemReadEdits, type BotItemReadEditHost } from './bot-item-read-edit'
 import { BotItemNumbers } from './bot-item-numbers'
 import { botItemsStoreFile } from './bot-items-input'
 import { access } from 'node:fs/promises'
 import { getProfileUserDataPath } from '../orca-profiles/profile-storage-paths'
 import type { BotWorkRuntime } from './bot-work-runtime'
 import type { BotsDbWorkerClient } from './db-worker/bots-db-worker-client'
+
+/** The items host with its bots' read-state edits, whose pending reconciles stop when the store closes. */
+export class RuntimeBotItemsHost extends BotItemsHost {
+  readonly reads: BotItemReadEdits
+
+  constructor(deps: BotItemsHostDeps & { updateBot: BotItemReadEditHost['update'] }) {
+    super(deps)
+    this.reads = new BotItemReadEdits(
+      {
+        snapshot: (botId) => this.store().needsYouSnapshot(botId),
+        writes: this.itemWrites,
+        update: deps.updateBot
+      },
+      warn
+    )
+  }
+
+  override dispose(): void {
+    this.reads.storeClosed()
+    super.dispose()
+  }
+}
 
 /** The runtime's items host, reading its store, records and bots per call. */
 export function runtimeBotItems(runtime: {
@@ -23,14 +46,16 @@ export function runtimeBotItems(runtime: {
   store: () => RuntimeStore | null
   notify: (scope: BotChangeScope) => void
   sendMail: BotItemsHostDeps['sendMail']
-}): BotItemsHost & { numbers: BotItemNumbers } {
+  /** The bot's serialized update, for read-state edits on its items. */
+  updateBot: BotItemReadEditHost['update']
+}): RuntimeBotItemsHost & { numbers: BotItemNumbers } {
   const rootOf = (sessionId: string) => {
     const records = readAgentSessionRecordStore()
     return records && isOrcaSessionId(sessionId)
       ? createCanonicalOrcaSessionResolver(records)(sessionId)
       : sessionId
   }
-  const host = new BotItemsHost({
+  const host = new RuntimeBotItemsHost({
     workRuntime: runtime.workRuntime,
     db: runtime.db,
     bots: runtime.bots,
@@ -57,7 +82,8 @@ export function runtimeBotItems(runtime: {
         run.chatSessionId ? [run.chatSessionId] : []
       ),
     notify: runtime.notify,
-    sendMail: runtime.sendMail
+    sendMail: runtime.sendMail,
+    updateBot: runtime.updateBot
   })
   // Which item numbers an agent's link may name; a profile without an items file has none.
   const numbers = new BotItemNumbers(async () => {

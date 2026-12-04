@@ -19,6 +19,7 @@ export const BOT_ITEMS_OPS = [
   'workingDispatchItemUids',
   'list',
   'needsYou',
+  'needsYouSnapshot',
   'viewRows',
   'showRows',
   'closes',
