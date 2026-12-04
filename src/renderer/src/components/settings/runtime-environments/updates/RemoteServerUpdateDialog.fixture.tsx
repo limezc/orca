@@ -197,12 +197,18 @@ export const retryableFailedAfterRefresh = defineFixture({
   width: 640,
   store: {
     remoteServerUpdateDialogOpen: true,
+    remoteServerUpdatesCheckRevision: 1,
+    remoteServerUpdateDialogOpeningId: 1,
     remoteServerUpdates: new Map(retryableEntries.map((entry) => [entry.environmentId, entry])),
     runtimeStatusByEnvironmentId: new Map([
       ['example-build', reachable('example-build', '1.4.276')],
       ['example-staging', reachable('example-staging', '1.4.280')]
     ]),
-    refreshRemoteServerUpdates: async () => undefined
+    refreshRemoteServerUpdates: async () => ({
+      revision: 1,
+      fullInventory: true,
+      checkedEnvironmentIds: retryableEntries.map((entry) => entry.environmentId)
+    })
   },
   render: () => <RemoteServerUpdateDialog />
 })

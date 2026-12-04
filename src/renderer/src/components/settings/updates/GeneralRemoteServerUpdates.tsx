@@ -4,7 +4,10 @@ import { Loader2, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useAppStore } from '@/store/index'
-import { useRemoteServerUpdateActionable } from '@/runtime/hosts/updates/use-remote-server-update-actionable'
+import {
+  useRemoteServerUpdateActionable,
+  useRemoteServerUpdateWithdrawn
+} from '@/runtime/hosts/updates/use-remote-server-update-actionable'
 import { useTranslate } from '@/i18n/use-translate'
 import {
   getUpdateCheckClickOptions,
@@ -12,6 +15,7 @@ import {
 } from '@/app-shell/updates/update-check-click-options'
 import type { RemoteServerUpdateEntry } from '../../../../../shared/remote-runtime/host-updates/remote-server-update-coordinator'
 import type { RemoteServerUpdateCheck } from '@/store/slices/runtime-host-updates/remote-server-updates'
+import { remoteServerUpdateCheckCovers } from '@/store/slices/runtime-host-updates/remote-server-update-check-coverage'
 import type { UpdateCheckOptions } from '../../../../../shared/updater/update-status-types'
 import { SearchableSetting } from '../section-layout/SearchableSetting'
 import { AboutDisclosureRow } from './AboutDisclosureRow'
@@ -57,6 +61,7 @@ export function GeneralRemoteServerUpdates(): React.JSX.Element | null {
   const entryMap = useAppStore((state) => state.remoteServerUpdates)
   const entries = [...entryMap.values()]
   const actionable = useRemoteServerUpdateActionable()
+  const isWithdrawn = useRemoteServerUpdateWithdrawn()
   const checking = useAppStore((state) => state.remoteServerUpdatesChecking)
   const running = useAppStore((state) => state.remoteServerUpdatesRunning)
   const revision = useAppStore((state) => state.remoteServerUpdatesCheckRevision)
@@ -112,10 +117,14 @@ export function GeneralRemoteServerUpdates(): React.JSX.Element | null {
   }, [setDialogOpen])
   useEffect(() => clearCheckOptions, [clearCheckOptions])
 
-  const eligible = entries.filter(actionable)
   const busy = checking || running
   const authorizedCheck =
     snapshot.phase === 'ready' && snapshot.check.revision === revision ? snapshot.check : null
+  // Start's rule: actionable, and observed by the check it is bound to. Rows, counts, the header
+  // action and the Restart question all use it, so none offers a server Start would skip.
+  const startable = (entry: RemoteServerUpdateEntry): boolean =>
+    actionable(entry) && remoteServerUpdateCheckCovers(authorizedCheck, entry.environmentId)
+  const eligible = entries.filter(startable)
   const updatesBlocked = busy || !authorizedCheck
   // The compact header has one control. If its check failed or went stale, offer a fresh check.
   const needsRetry =
@@ -127,11 +136,14 @@ export function GeneralRemoteServerUpdates(): React.JSX.Element | null {
     serverId === null ? eligible : eligible.filter((entry) => entry.environmentId === serverId)
   const keyOf = (servers: RemoteServerUpdateEntry[]): string =>
     servers.map((entry) => entry.environmentId).join('\n')
-  // The question is bound to the servers it named: if that set changes, an update starts, the
-  // list folds, or its check fails, it reverts unanswered and never re-arms by itself.
+  const armedTargets = armed ? targetsOf(armed.serverId) : null
+  // The question is bound to the servers it named: if that set changes or becomes empty, an update
+  // starts, the list folds, or its check fails, it reverts unanswered and never re-arms by itself.
   if (
     armed &&
-    (armed.key !== keyOf(targetsOf(armed.serverId)) ||
+    (armedTargets === null ||
+      armedTargets.length === 0 ||
+      armed.key !== keyOf(armedTargets) ||
       running ||
       needsRetry ||
       (armed.serverId !== null && !open))
@@ -189,7 +201,11 @@ export function GeneralRemoteServerUpdates(): React.JSX.Element | null {
 
   const focusServers = (): void => toggleRef.current?.focus()
   const arm = (serverId: string | null): void => {
-    setArmed({ serverId, key: keyOf(targetsOf(serverId)) })
+    const targets = targetsOf(serverId)
+    if (targets.length === 0) {
+      return
+    }
+    setArmed({ serverId, key: keyOf(targets) })
   }
   const confirm = (serverId: string | null): void => {
     const ids = targetsOf(serverId).map((entry) => entry.environmentId)
@@ -349,7 +365,14 @@ export function GeneralRemoteServerUpdates(): React.JSX.Element | null {
       <AboutDisclosureRow
         label={t('settings.about.servers.title', 'Servers')}
         toggleRef={toggleRef}
-        summary={<ServerUpdateSummary entries={entries} armed={allArmed} />}
+        summary={
+          <ServerUpdateSummary
+            entries={entries}
+            armed={allArmed}
+            isActionable={startable}
+            isWithdrawn={isWithdrawn}
+          />
+        }
         open={open}
         onOpenChange={setOpenAndRefresh}
         nestedClassName="max-h-60 overflow-y-auto overscroll-contain scrollbar-sleek scroll-py-2"
@@ -385,6 +408,8 @@ export function GeneralRemoteServerUpdates(): React.JSX.Element | null {
               <RemoteServerAboutRow
                 key={entry.environmentId}
                 entry={entry}
+                canUpdate={startable(entry)}
+                withdrawn={isWithdrawn(entry)}
                 armed={armed?.serverId === entry.environmentId}
                 disabled={updatesBlocked}
                 onArm={() => arm(entry.environmentId)}

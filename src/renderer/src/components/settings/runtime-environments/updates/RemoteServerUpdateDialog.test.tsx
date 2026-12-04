@@ -181,3 +181,53 @@ it('refreshes once when a refresh settles without a check', async () => {
   await act(() => vi.advanceTimersByTimeAsync(50))
   expect(refresh).toHaveBeenCalledTimes(1)
 })
+
+// Joining a pass that checked only some servers must not authorize the whole list: the dialog runs
+// one full pass of its own, and offers Retry if even that misses a listed server.
+it.each([
+  ['adopts its own full pass after joining a scoped one', ['env-1', 'env-2'], false],
+  ['offers Retry when its own full pass still misses a server', ['env-1'], true]
+] as const)('%s', async (_, followUpIds, expectRetry) => {
+  const second: RemoteServerUpdateEntry = { ...server, environmentId: 'env-2', name: 'staging' }
+  const calls: unknown[] = []
+  const pending: ((check: RemoteServerUpdateCheck) => void)[] = []
+  useAppStore.setState({
+    remoteServerUpdates: new Map([
+      [server.environmentId, server],
+      [second.environmentId, second]
+    ]),
+    remoteServerUpdatesCheckRevision: 0,
+    remoteServerUpdateDialogOpen: true,
+    refreshRemoteServerUpdates: (_options, mode) => {
+      calls.push(mode)
+      return new Promise<RemoteServerUpdateCheck | undefined>((resolve) => pending.push(resolve))
+    }
+  })
+  render(
+    <TooltipProvider>
+      <RemoteServerUpdateDialog />
+    </TooltipProvider>
+  )
+  expect(calls).toEqual([{ joinInFlight: 'full' }])
+
+  await act(async () =>
+    pending[0]({ revision: 0, fullInventory: false, checkedEnvironmentIds: ['env-1'] })
+  )
+  for (const button of screen.getAllByRole('button', { name: 'Update server' })) {
+    expect(button.hasAttribute('disabled')).toBe(true)
+  }
+  expect(calls).toEqual([{ joinInFlight: 'full' }, undefined])
+
+  await act(async () =>
+    pending[1]({
+      revision: 0,
+      fullInventory: followUpIds.length === 2,
+      checkedEnvironmentIds: [...followUpIds]
+    })
+  )
+  for (const button of screen.getAllByRole('button', { name: 'Update server' })) {
+    expect(button.hasAttribute('disabled')).toBe(expectRetry)
+  }
+  expect(screen.queryByText('Could not check paired servers.') !== null).toBe(expectRetry)
+  expect(calls).toHaveLength(2)
+})
