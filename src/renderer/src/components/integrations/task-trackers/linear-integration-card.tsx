@@ -81,7 +81,8 @@ function PickedHostLinearIntegrationCard({
   return (
     <LinearIntegrationCardView
       connection={{
-        hostKey: host.hostKey,
+        // A removed host closes its open dialog like a host switch does.
+        hostKey: hostScope.available ? host.hostKey : 'unavailable',
         status: host.status,
         checking: host.checking,
         connected: host.unreachableNote === null && host.status.connected,
@@ -115,7 +116,6 @@ function DefaultHostLinearIntegrationCard(): React.JSX.Element {
   return (
     <LinearIntegrationCardView
       connection={{
-        // The store already fences the default host's state; a reconnect must not close the dialog.
         hostKey: 'default',
         status: linearStatus,
         checking: !contextMatches || !linearStatusChecked,
@@ -161,31 +161,38 @@ function LinearIntegrationCardView({
     setTestingWorkspaceId(null)
     setTestResultByWorkspace({})
   }
-  // An answer for the host just left must not mark this host's workspace.
-  const latestHostKey = useRef(hostKey)
+  // An answer started before a host switch must not mark the card shown now, even for the same host.
+  const hostVisit = useRef(0)
   useEffect(() => {
-    latestHostKey.current = hostKey
+    const visits = hostVisit
+    return () => void (visits.current += 1)
   }, [hostKey])
 
   const workspaces = linearStatus.workspaces ?? []
   const subordinateRowClass = useIntegrationSubordinateRowClass('flex items-center gap-3')
 
   const handleDisconnect = async (workspaceId: string): Promise<void> => {
+    const visit = hostVisit.current
+    const shown = (): boolean => mountedRef.current && hostVisit.current === visit
     try {
       await connection.disconnect(workspaceId)
     } catch (error) {
+      if (!shown()) {
+        return
+      }
       toast.error(
         t('components.integrations.linear.disconnectFailed', "Couldn't disconnect Linear."),
         { description: errorMessage(error) }
       )
     }
-    if (mountedRef.current && latestHostKey.current === hostKey) {
+    if (shown()) {
       setTestResultByWorkspace({})
     }
   }
 
   // Decrypt Linear keys only on explicit verification to avoid surprise keychain prompts.
   const handleTest = async (workspaceId: string): Promise<void> => {
+    const visit = hostVisit.current
     setTestingWorkspaceId(workspaceId)
     setTestResultByWorkspace((prev) => {
       const next = { ...prev }
@@ -193,7 +200,7 @@ function LinearIntegrationCardView({
       return next
     })
     const result = await connection.test(workspaceId)
-    if (!mountedRef.current || latestHostKey.current !== hostKey) {
+    if (!mountedRef.current || hostVisit.current !== visit) {
       return
     }
     setTestResultByWorkspace((prev) => ({

@@ -9,11 +9,12 @@ import {
   linearConnectForTarget,
   linearDisconnectForTarget,
   linearTestConnectionForTarget,
+  readBrowserHostLinearWrites,
   readLinearHostWritePin,
   type LinearHostWritePin
 } from '@/runtime/linear/runtime-linear-account-client'
 import { runtimeHostConnectionStateForEntry } from '@/runtime/hosts/connections/runtime-host-connection-state'
-import { getEnvironmentRuntimeContextKey } from '@/runtime/hosts/observations/provider-runtime-context'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { useRuntimeHostStatusSelector } from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import { isConnectedRuntimeHostState } from '../../../../../shared/remote-runtime/host-status/runtime-host-connection-state'
 import { hostAcceptsIntegrationWrite } from '../../../../../shared/settings/host-owned-integrations'
@@ -37,26 +38,24 @@ function readLinearWrites(settings: HostSettingsReply): boolean {
 // that host then re-reads.
 const accessChangeListeners = new Map<string, Set<() => void>>()
 
-function announceLinearAccessChange(hostKey: string, environmentId: string | null): void {
+function announceLinearAccessChange(hostKey: string): void {
   accessChangeListeners.get(hostKey)?.forEach((listener) => listener())
-  // Tasks and the pickers show the store's copy of one host's access; refresh it when it is this
-  // host's, or still loading (its answer may predate the write).
-  const store = useAppStore.getState()
-  if (
-    store.linearStatusContextKey === null ||
-    store.linearStatusContextKey === getEnvironmentRuntimeContextKey(environmentId)
-  ) {
-    void store.checkLinearConnection(true)
-  }
+  // Tasks and the pickers show the store's copy of the default host's access, which may be this
+  // host's or a read of it still on its way; a forced read supersedes that one.
+  void useAppStore.getState().checkLinearConnection(true)
 }
 
 type WriteAdmission = { pin?: LinearHostWritePin } | 'unsupported' | 'unreachable'
 
-async function admitLinearWrite(environmentId: string | null): Promise<WriteAdmission> {
-  if (!environmentId) {
-    return {}
-  }
+/** `browserHost`: a paired browser's own host is its server, reached without an environment id. */
+async function admitLinearWrite(
+  environmentId: string | null,
+  browserHost: boolean
+): Promise<WriteAdmission> {
   try {
+    if (!environmentId) {
+      return !browserHost || (await readBrowserHostLinearWrites()) ? {} : 'unsupported'
+    }
     const pin = await readLinearHostWritePin(environmentId)
     return pin ? { pin } : 'unsupported'
   } catch {
@@ -67,7 +66,7 @@ async function admitLinearWrite(environmentId: string | null): Promise<WriteAdmi
 type HostRead =
   | { state: 'loading' }
   | { state: 'error' }
-  | { state: 'ready'; status: LinearConnectionStatus }
+  | { state: 'ready'; status: LinearConnectionStatus; browserHostWrites: boolean }
 
 export type HostLinearConnection = {
   /** Changes when the picked host does; state made for one host must not outlive it. */
@@ -96,12 +95,7 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
   const hostConnected = useRuntimeHostStatusSelector(environmentId, (entry) =>
     environmentId ? isConnectedRuntimeHostState(runtimeHostConnectionStateForEntry(entry)) : true
   )
-  // Regained contact re-reads; lost contact has nothing new to read.
-  const [contact, setContact] = useState({ connected: hostConnected, regained: 0 })
-  if (contact.connected !== hostConnected) {
-    setContact({ connected: hostConnected, regained: contact.regained + (hostConnected ? 1 : 0) })
-  }
-  const regainedContact = contact.regained
+  const browserHost = environmentId === null && isWebClientLocation()
   const writes = useServerSettingValue({
     environmentId: available ? environmentId : null,
     read: readLinearWrites,
@@ -123,10 +117,13 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
         setRead({ hostKey, read: next })
       }
     }
-    void linearStatusForTarget(
-      environmentId ? { kind: 'environment', environmentId } : { kind: 'local' }
-    ).then(
-      (status) => settle({ state: 'ready', status }),
+    void Promise.all([
+      linearStatusForTarget(
+        environmentId ? { kind: 'environment', environmentId } : { kind: 'local' }
+      ),
+      browserHost ? readBrowserHostLinearWrites() : true
+    ]).then(
+      ([status, browserHostWrites]) => settle({ state: 'ready', status, browserHostWrites }),
       () => settle({ state: 'error' })
     )
     const listeners = accessChangeListeners.get(hostKey) ?? new Set()
@@ -135,8 +132,12 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
     return () => {
       current = false
       listeners.delete(reread)
+      if (listeners.size === 0) {
+        accessChangeListeners.delete(hostKey)
+      }
     }
-  }, [environmentId, hostKey, available, attempt, regainedContact])
+    // Lost contact re-reads too: the failed read is what shows the host as unavailable.
+  }, [environmentId, hostKey, available, browserHost, attempt, hostConnected])
 
   const shown: HostRead = read?.hostKey === hostKey ? read.read : { state: 'loading' }
   const unsupportedNote = t(
@@ -152,15 +153,21 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
         })
   const settingsUnreadable = environmentId !== null && writes.setting.state === 'error'
   const unreachable = !available || shown.state === 'error' || settingsUnreadable
+  const checking =
+    !unreachable &&
+    (shown.state === 'loading' || (environmentId !== null && writes.setting.state === 'loading'))
+  const refusesWrites =
+    environmentId !== null
+      ? writes.setting.state === 'ready' && !writes.setting.value
+      : shown.state === 'ready' && !shown.browserHostWrites
 
   return {
     hostKey,
     hostLabel,
     remote: environmentId !== null,
-    status: shown.state === 'ready' ? shown.status : NOT_CONNECTED,
-    checking:
-      !unreachable &&
-      (shown.state === 'loading' || (environmentId !== null && writes.setting.state === 'loading')),
+    // Nothing of the host is shown, or testable, until it has said whether it takes changes.
+    status: shown.state === 'ready' && !checking ? shown.status : NOT_CONNECTED,
+    checking,
     unreachableNote: !available
       ? t(
           'auto.components.settings.SettingsHostScopePicker.unavailableNotice',
@@ -173,24 +180,21 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
             { host: hostLabel }
           )
         : null,
-    writeBlockedNote:
-      environmentId !== null && writes.setting.state === 'ready' && !writes.setting.value
-        ? unsupportedNote
-        : null,
+    writeBlockedNote: refusesWrites ? unsupportedNote : null,
     recheck: () => {
       setRead(null)
       writes.retry()
       setAttempt((count) => count + 1)
     },
     connect: async (apiKey) => {
-      const admission = await admitLinearWrite(environmentId)
+      const admission = await admitLinearWrite(environmentId, browserHost)
       if (typeof admission === 'string') {
         return { ok: false, error: refusalFor(admission) }
       }
       try {
         const result = await linearConnectForTarget(target, apiKey, admission.pin)
         if (result.ok) {
-          announceLinearAccessChange(hostKey, environmentId)
+          announceLinearAccessChange(hostKey)
         }
         return result
       } catch (error) {
@@ -201,15 +205,15 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
     test: (workspaceId) =>
       linearTestConnectionForTarget(target, workspaceId)
         .catch((error: unknown): LinearConnectResult => ({ ok: false, error: errorMessage(error) }))
-        .finally(() => announceLinearAccessChange(hostKey, environmentId)),
+        .finally(() => announceLinearAccessChange(hostKey)),
     disconnect: async (workspaceId) => {
-      const admission = await admitLinearWrite(environmentId)
+      const admission = await admitLinearWrite(environmentId, browserHost)
       if (typeof admission === 'string') {
         throw new Error(refusalFor(admission))
       }
       // A refused or lost disconnect re-reads too, so the row shows what the host still has.
       await linearDisconnectForTarget(target, workspaceId, admission.pin).finally(() =>
-        announceLinearAccessChange(hostKey, environmentId)
+        announceLinearAccessChange(hostKey)
       )
     }
   }

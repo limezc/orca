@@ -28,6 +28,17 @@ export async function readLinearHostWritePin(
     : null
 }
 
+/** A paired browser's own host is its server; whether that server takes Linear access changes. */
+export async function readBrowserHostLinearWrites(): Promise<boolean> {
+  const reply = await callRuntimeRpc<{ settings: Record<string, unknown> }>(
+    { kind: 'local' },
+    'settings.get',
+    undefined,
+    { timeoutMs: 15_000 }
+  )
+  return hostAcceptsIntegrationWrite(reply.settings, 'linear')
+}
+
 export async function linearConnectForTarget(
   target: RuntimeClientTarget,
   apiKey: string,
