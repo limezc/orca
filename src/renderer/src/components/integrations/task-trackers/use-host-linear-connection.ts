@@ -1,29 +1,30 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store/index'
-import {
-  linearStatusForTarget,
-  type LinearConnectResult
-} from '@/runtime/linear/runtime-linear-client'
+import { getInflightStatusRequest } from '@/store/slices/linear/linear-slice-request-state'
+import type { LinearConnectResult } from '@/runtime/linear/runtime-linear-client'
 import {
   linearConnectForTarget,
   linearDisconnectForTarget,
   linearTestConnectionForTarget,
   readBrowserHostLinearWrites,
   readLinearHostWritePin,
+  readLinearStatusForTarget,
   type LinearHostWritePin
 } from '@/runtime/linear/runtime-linear-account-client'
-import { runtimeHostConnectionStateForEntry } from '@/runtime/hosts/connections/runtime-host-connection-state'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { runtimeHostConnectionStateForEntry } from '@/runtime/hosts/connections/runtime-host-connection-state'
+import { useEnvironmentRuntimeContextKey } from '@/runtime/hosts/observations/provider-runtime-context'
 import { useRuntimeHostStatusSelector } from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import { isConnectedRuntimeHostState } from '../../../../../shared/remote-runtime/host-status/runtime-host-connection-state'
 import { hostAcceptsIntegrationWrite } from '../../../../../shared/settings/host-owned-integrations'
 import type { LinearConnectionStatus } from '../../../../../shared/linear/workspace-types'
+import { getLocalExecutionHostLabel } from '../../../../../shared/execution-host/execution-host'
 import { errorMessage } from '../../../../../shared/errors/error-message'
+import { useScopeServerName } from '../../provider-accounts/use-provider-host-scope'
 import type { SettingsHostScope } from '../../settings/host-scope/settings-host-scope'
 import {
   useServerSettingValue,
-  useSettingsHostLabel,
   type HostSettingsReply
 } from '../../settings/host-scope/use-host-setting'
 
@@ -38,11 +39,17 @@ function readLinearWrites(settings: HostSettingsReply): boolean {
 // that host then re-reads.
 const accessChangeListeners = new Map<string, Set<() => void>>()
 
-function announceLinearAccessChange(hostKey: string): void {
-  accessChangeListeners.get(hostKey)?.forEach((listener) => listener())
-  // Tasks and the pickers show the store's copy of the default host's access, which may be this
-  // host's or a read of it still on its way; a forced read supersedes that one.
-  void useAppStore.getState().checkLinearConnection(true)
+/** One status read per change: the store's when it holds (or is loading) this host, else the card's. */
+function announceLinearAccessChange(hostKey: string, hostContextKey: string): void {
+  const store = useAppStore.getState()
+  const storeHoldsHost = store.linearStatusContextKey === hostContextKey
+  if (storeHoldsHost || getInflightStatusRequest()?.contextKey === hostContextKey) {
+    // Tasks and the pickers read this copy; an answer already on its way may predate the change.
+    void store.checkLinearConnection(true)
+  }
+  if (!storeHoldsHost) {
+    accessChangeListeners.get(hostKey)?.forEach((listener) => listener())
+  }
 }
 
 type WriteAdmission = { pin?: LinearHostWritePin } | 'unsupported' | 'unreachable'
@@ -91,16 +98,36 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
   const { target, available } = hostScope
   const environmentId = target.kind === 'environment' ? target.environmentId : null
   const hostKey = environmentId ?? LOCAL_HOST_KEY
-  const hostLabel = useSettingsHostLabel(target)
+  const hostContextKey = useEnvironmentRuntimeContextKey(environmentId)
+  const hostLabel = useScopeServerName(target) ?? getLocalExecutionHostLabel()
+  const browserHost = environmentId === null && isWebClientLocation()
   const hostConnected = useRuntimeHostStatusSelector(environmentId, (entry) =>
     environmentId ? isConnectedRuntimeHostState(runtimeHostConnectionStateForEntry(entry)) : true
   )
-  const browserHost = environmentId === null && isWebClientLocation()
+  // Regained contact re-reads; contact lost while the card is open needs no read to show as unavailable.
+  const [contact, setContact] = useState({ connected: hostConnected, regained: 0, lost: false })
+  if (contact.connected !== hostConnected) {
+    setContact({
+      connected: hostConnected,
+      regained: contact.regained + (hostConnected ? 1 : 0),
+      lost: !hostConnected
+    })
+  }
+  const regainedContact = contact.regained
   const writes = useServerSettingValue({
     environmentId: available ? environmentId : null,
     read: readLinearWrites,
     updateFailedMessage: ''
   })
+  // When the default host is the picked one, the store already holds its status; the card reads none.
+  // A paired browser still asks its server whether it takes changes, which the store does not carry.
+  const stored = useAppStore((s) =>
+    !browserHost && s.linearStatusContextKey === hostContextKey && s.linearStatusChecked
+      ? s.linearStatus
+      : null
+  )
+  const storedObserved = useAppStore((s) => s.linearStatusObserved)
+  const storeHoldsHost = stored !== null
   const [read, setRead] = useState<{ hostKey: string; read: HostRead } | null>(null)
   const [attempt, setAttempt] = useState(0)
   // A slower answer to an earlier read, or one from the host just left, must not undo a later one.
@@ -108,38 +135,68 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
 
   useEffect(() => {
     const loaded = ++generation.current
-    if (!available) {
+    if (!available || storeHoldsHost) {
       return
     }
     let current = true
+    const admission = new AbortController()
+    const reread = (): void => setAttempt((count) => count + 1)
     const settle = (next: HostRead): void => {
       if (current && loaded === generation.current) {
         setRead({ hostKey, read: next })
       }
     }
-    void Promise.all([
-      linearStatusForTarget(
-        environmentId ? { kind: 'environment', environmentId } : { kind: 'local' }
-      ),
-      browserHost ? readBrowserHostLinearWrites() : true
-    ]).then(
-      ([status, browserHostWrites]) => settle({ state: 'ready', status, browserHostWrites }),
-      () => settle({ state: 'error' })
-    )
+    // The page's own refresh of the default host starts in this commit, after this effect; when it
+    // is reading this host, its answer serves the card, and a dropped one is read here instead.
+    void Promise.resolve().then(() => {
+      if (!current) {
+        return
+      }
+      const pending = browserHost ? null : getInflightStatusRequest()
+      if (pending?.contextKey === hostContextKey) {
+        void pending.promise.finally(() => current && reread())
+        return
+      }
+      void Promise.all([
+        readLinearStatusForTarget(
+          environmentId ? { kind: 'environment', environmentId } : { kind: 'local' },
+          admission.signal
+        ),
+        browserHost ? readBrowserHostLinearWrites() : true
+      ]).then(
+        ([status, browserHostWrites]) => settle({ state: 'ready', status, browserHostWrites }),
+        () => settle({ state: 'error' })
+      )
+    })
     const listeners = accessChangeListeners.get(hostKey) ?? new Set()
-    const reread = (): void => setAttempt((count) => count + 1)
     accessChangeListeners.set(hostKey, listeners.add(reread))
     return () => {
       current = false
+      admission.abort()
       listeners.delete(reread)
       if (listeners.size === 0) {
         accessChangeListeners.delete(hostKey)
       }
     }
-    // Lost contact re-reads too: the failed read is what shows the host as unavailable.
-  }, [environmentId, hostKey, available, browserHost, attempt, hostConnected])
+  }, [
+    environmentId,
+    hostKey,
+    hostContextKey,
+    available,
+    browserHost,
+    storeHoldsHost,
+    attempt,
+    regainedContact
+  ])
 
-  const shown: HostRead = read?.hostKey === hostKey ? read.read : { state: 'loading' }
+  const shown: HostRead = stored
+    ? // The store keeps a "not connected" placeholder for a host it could not read.
+      storedObserved
+      ? { state: 'ready', status: stored, browserHostWrites: true }
+      : { state: 'error' }
+    : read?.hostKey === hostKey
+      ? read.read
+      : { state: 'loading' }
   const unsupportedNote = t(
     'components.integrations.linear.updateHostToChange',
     'Update Orca on {{host}} to change its Linear access from here.',
@@ -152,7 +209,8 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
           host: hostLabel
         })
   const settingsUnreadable = environmentId !== null && writes.setting.state === 'error'
-  const unreachable = !available || shown.state === 'error' || settingsUnreadable
+  const unreachable =
+    !available || shown.state === 'error' || settingsUnreadable || (contact.lost && !hostConnected)
   const checking =
     !unreachable &&
     (shown.state === 'loading' || (environmentId !== null && writes.setting.state === 'loading'))
@@ -182,8 +240,12 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
         : null,
     writeBlockedNote: refusesWrites ? unsupportedNote : null,
     recheck: () => {
-      setRead(null)
       writes.retry()
+      if (storeHoldsHost) {
+        void useAppStore.getState().checkLinearConnection(true)
+        return
+      }
+      setRead(null)
       setAttempt((count) => count + 1)
     },
     connect: async (apiKey) => {
@@ -194,18 +256,18 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       try {
         const result = await linearConnectForTarget(target, apiKey, admission.pin)
         if (result.ok) {
-          announceLinearAccessChange(hostKey)
+          announceLinearAccessChange(hostKey, hostContextKey)
         }
         return result
       } catch (error) {
         return { ok: false, error: errorMessage(error) }
       }
     },
-    // A test can rewrite or drop the stored key, so the host and the store are read again after it.
+    // A test can rewrite or drop the stored key, so the host's status is read again after it.
     test: (workspaceId) =>
       linearTestConnectionForTarget(target, workspaceId)
         .catch((error: unknown): LinearConnectResult => ({ ok: false, error: errorMessage(error) }))
-        .finally(() => announceLinearAccessChange(hostKey)),
+        .finally(() => announceLinearAccessChange(hostKey, hostContextKey)),
     disconnect: async (workspaceId) => {
       const admission = await admitLinearWrite(environmentId, browserHost)
       if (typeof admission === 'string') {
@@ -213,7 +275,7 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       }
       // A refused or lost disconnect re-reads too, so the row shows what the host still has.
       await linearDisconnectForTarget(target, workspaceId, admission.pin).finally(() =>
-        announceLinearAccessChange(hostKey)
+        announceLinearAccessChange(hostKey, hostContextKey)
       )
     }
   }
