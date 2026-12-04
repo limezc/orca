@@ -2,17 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store/index'
 import {
-  linearConnectForTarget,
-  linearDisconnectForTarget,
   linearStatusForTarget,
-  linearTestConnectionForTarget,
   type LinearConnectResult
 } from '@/runtime/linear/runtime-linear-client'
-import { runtimeHostConnectionStateForEntry } from '@/runtime/hosts/connections/runtime-host-connection-state'
 import {
-  getEnvironmentRuntimeContextKey,
-  getProviderRuntimeContextKey
-} from '@/runtime/hosts/observations/provider-runtime-context'
+  linearConnectForTarget,
+  linearDisconnectForTarget,
+  linearTestConnectionForTarget
+} from '@/runtime/linear/runtime-linear-account-client'
+import { runtimeHostConnectionStateForEntry } from '@/runtime/hosts/connections/runtime-host-connection-state'
+import { getEnvironmentRuntimeContextKey } from '@/runtime/hosts/observations/provider-runtime-context'
 import { useRuntimeHostStatusSelector } from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import { isConnectedRuntimeHostState } from '../../../../../shared/remote-runtime/host-status/runtime-host-connection-state'
 import { hostAcceptsIntegrationWrite } from '../../../../../shared/settings/host-owned-integrations'
@@ -30,6 +29,20 @@ const NOT_CONNECTED: LinearConnectionStatus = { connected: false, viewer: null }
 
 function readLinearWrites(settings: HostSettingsReply): boolean {
   return hostAcceptsIntegrationWrite(settings, 'linear')
+}
+
+/** Asks the host again whether it still takes Linear access changes from here. */
+async function readLinearWriteAccepted(
+  environmentId: string
+): Promise<'accepted' | 'unsupported' | 'unreachable'> {
+  const fresh = readHostSettings(environmentId, true)
+  try {
+    return readLinearWrites((await fresh.result).settings) ? 'accepted' : 'unsupported'
+  } catch {
+    return 'unreachable'
+  } finally {
+    fresh.release()
+  }
 }
 
 export type HostLinearConnection = {
@@ -105,28 +118,20 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
     "Couldn't reach {{host}}. Try again once it's back.",
     { host: hostLabel }
   )
-  /** Asks the host again, right before a write, whether it still takes the change from here. */
+  /** Checked right before each write, so a host that changed since the card loaded is not written blind. */
   const writeRefusal = async (): Promise<string | null> => {
-    if (!environmentId) {
-      return null
-    }
-    const fresh = readHostSettings(environmentId, true)
-    try {
-      return readLinearWrites((await fresh.result).settings) ? null : unsupportedNote
-    } catch {
-      return unreachableNote
-    } finally {
-      fresh.release()
-    }
+    const accepted = environmentId ? await readLinearWriteAccepted(environmentId) : 'accepted'
+    return accepted === 'accepted'
+      ? null
+      : accepted === 'unsupported'
+        ? unsupportedNote
+        : unreachableNote
   }
   const afterWrite = (): void => {
     setAttempt((count) => count + 1)
-    // Tasks and the pickers read the default host's access from the store; refresh it only when it is this host.
+    // Tasks and the pickers show the store's copy of one host's access; refresh it only when it is this host's.
     const store = useAppStore.getState()
-    if (
-      getEnvironmentRuntimeContextKey(environmentId) ===
-      getProviderRuntimeContextKey(store.settings)
-    ) {
+    if (store.linearStatusContextKey === getEnvironmentRuntimeContextKey(environmentId)) {
       void store.checkLinearConnection(true)
     }
   }
@@ -177,12 +182,8 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       if (refusal) {
         throw new Error(refusal)
       }
-      try {
-        await linearDisconnectForTarget(target, workspaceId)
-      } finally {
-        // A refused or lost disconnect re-reads too, so the row shows what the host still has.
-        afterWrite()
-      }
+      // A refused or lost disconnect re-reads too, so the row shows what the host still has.
+      await linearDisconnectForTarget(target, workspaceId).finally(afterWrite)
     }
   }
 }
