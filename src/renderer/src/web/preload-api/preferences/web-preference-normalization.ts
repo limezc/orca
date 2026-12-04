@@ -83,7 +83,8 @@ export function stripBrowserLocalRuntimeSettings(
     'terminalThemeLight',
     'terminalUseSeparateLightTheme',
     // What the host accepts from a desktop; a browser never writes those, so it keeps no copy.
-    'hostSettingWrites'
+    'hostSettingWrites',
+    'hostIntegrationWrites'
   ]) {
     Reflect.deleteProperty(current, key)
   }

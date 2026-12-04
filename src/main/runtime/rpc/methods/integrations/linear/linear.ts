@@ -1,4 +1,5 @@
 import { defineMethod } from '../../../core'
+import { assertIntegrationCredentialCaller } from '../../../callers/integration-credential-caller'
 import { LINEAR_PROJECT_CREATE_METHOD } from './linear-project-create'
 import { LINEAR_ISSUE_LIST_METHOD, LINEAR_MCP_ISSUE_LIST_METHOD } from './linear-issue-list-method'
 import {
@@ -20,24 +21,36 @@ import {
   WorkspaceSelection
 } from '../../../../../../shared/rpc-contract/linear/linear-params'
 
+const LINEAR_ACCESS_CHANGE_REFUSAL =
+  'Change Linear access in Orca: Settings > Integrations, with this server picked in the Host menu. On the server itself, `orca linear connect` also works.'
+
 export const LINEAR_METHODS = [
   defineMethod({
     name: 'linear.connect',
     permission: 'accounts-admin',
     params: Connect,
-    handler: async (params, { runtime }) => runtime.linearConnect(params.apiKey.trim())
+    handler: async (params, context) => {
+      assertIntegrationCredentialCaller(context, LINEAR_ACCESS_CHANGE_REFUSAL)
+      return context.runtime.linearConnect(params.apiKey.trim())
+    }
   }),
   defineMethod({
     name: 'linear.disconnect',
     permission: 'accounts-admin',
     params: WorkspaceSelection,
-    handler: async (params, { runtime }) => runtime.linearDisconnect(params?.workspaceId)
+    handler: async (params, context) => {
+      assertIntegrationCredentialCaller(context, LINEAR_ACCESS_CHANGE_REFUSAL)
+      return context.runtime.linearDisconnect(params?.workspaceId)
+    }
   }),
   defineMethod({
     name: 'linear.selectWorkspace',
     permission: 'accounts-admin',
     params: SelectWorkspace,
-    handler: async (params, { runtime }) => runtime.linearSelectWorkspace(params.workspaceId.trim())
+    handler: async (params, context) => {
+      assertIntegrationCredentialCaller(context, LINEAR_ACCESS_CHANGE_REFUSAL)
+      return context.runtime.linearSelectWorkspace(params.workspaceId.trim())
+    }
   }),
   defineMethod({
     name: 'linear.status',

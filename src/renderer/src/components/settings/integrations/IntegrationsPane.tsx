@@ -14,6 +14,8 @@ import { useIntegrationProviderStatusRefresh } from '../../../runtime/hosts/obse
 import { SettingsGroup } from '../section-layout/SettingsGroup'
 import { INTEGRATION_SETTING_TARGET_IDS } from './integrations-search'
 import { useTranslate } from '@/i18n/use-translate'
+import type { SettingsHostScope } from '../host-scope/settings-host-scope'
+import { runtimeTargetEnvironmentId } from '@/runtime/rpc/targets/runtime-client-target'
 
 // Flat presentation turns each provider into one row: -mx-4 cancels its inset, and inner rules are dropped so only rows divide.
 function ProviderRow({
@@ -31,7 +33,12 @@ function ProviderRow({
   )
 }
 
-export function IntegrationsPane(): React.JSX.Element {
+export function IntegrationsPane({
+  hostScope
+}: {
+  /** The host the Settings Host menu names; the cards that follow it read and change that host. */
+  hostScope: SettingsHostScope
+}): React.JSX.Element {
   const t = useTranslate()
   useIntegrationProviderStatusRefresh()
 
@@ -70,7 +77,11 @@ export function IntegrationsPane(): React.JSX.Element {
           )}
         >
           <ProviderRow>
-            <LinearIntegrationCard />
+            <LinearIntegrationCard
+              // An open key dialog or a pending answer belongs to the host it was started for.
+              key={runtimeTargetEnvironmentId(hostScope.target) ?? 'local'}
+              hostScope={hostScope}
+            />
           </ProviderRow>
           <ProviderRow>
             <JiraIntegrationCard />

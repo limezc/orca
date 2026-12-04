@@ -5,6 +5,7 @@ import type {
   HostOwnedSettings,
   ReportedHostOwnedSettings
 } from '../../../../shared/settings/host-owned-settings'
+import type { ReportedHostOwnedIntegrations } from '../../../../shared/settings/host-owned-integrations'
 import type { VoiceSettings } from '../../../../shared/speech/speech-types'
 import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import {
@@ -77,7 +78,8 @@ export type RuntimeClientSettings = Pick<
   /** Where a phone's Linear account setup goes (the "New projects open on" host); the phone reads it once
    *  when setup starts so a later change cannot move the key. Absent on older hosts. */
   trackerAccountHost: ExecutionHostId
-} & ReportedHostOwnedSettings
+} & ReportedHostOwnedSettings &
+  ReportedHostOwnedIntegrations
 
 export type HostTerminalThemeSettingKey =
   | 'terminalThemeDark'

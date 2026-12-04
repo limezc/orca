@@ -98,7 +98,13 @@ export async function linearTestConnection(
   settings: RuntimeLinearSettings,
   workspaceId?: string | null
 ): Promise<LinearConnectResult> {
-  const target = getLinearRuntimeTarget(settings)
+  return linearTestConnectionForTarget(getLinearRuntimeTarget(settings), workspaceId)
+}
+
+export async function linearTestConnectionForTarget(
+  target: RuntimeClientTarget,
+  workspaceId?: string | null
+): Promise<LinearConnectResult> {
   return target.kind === 'environment'
     ? callRuntimeRpc<LinearConnectResult>(
         target,
@@ -115,7 +121,13 @@ export async function linearConnect(
   settings: RuntimeLinearSettings,
   apiKey: string
 ): Promise<LinearConnectResult> {
-  const target = getLinearRuntimeTarget(settings)
+  return linearConnectForTarget(getLinearRuntimeTarget(settings), apiKey)
+}
+
+export async function linearConnectForTarget(
+  target: RuntimeClientTarget,
+  apiKey: string
+): Promise<LinearConnectResult> {
   return target.kind === 'environment'
     ? callRuntimeRpc<LinearConnectResult>(
         target,
@@ -134,7 +146,13 @@ export async function linearDisconnectWorkspace(
   settings: RuntimeLinearSettings,
   workspaceId?: string | null
 ): Promise<void> {
-  const target = getLinearRuntimeTarget(settings)
+  return linearDisconnectForTarget(getLinearRuntimeTarget(settings), workspaceId)
+}
+
+export async function linearDisconnectForTarget(
+  target: RuntimeClientTarget,
+  workspaceId?: string | null
+): Promise<void> {
   if (target.kind === 'environment') {
     await callRuntimeRpc<{ ok: true }>(
       target,
