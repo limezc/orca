@@ -1,6 +1,6 @@
 import { taskProviderErrorMessage } from '@/lib/work-items/task-provider-error-copy'
 import { UnsealedCredentialNotice } from '../../provider-accounts/UnsealedCredentialNotice'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { AlertCircle, CheckCircle2, LoaderCircle, Unlink } from 'lucide-react'
 import { LinearIcon } from '@/components/icons/LinearIcon'
@@ -40,6 +40,8 @@ import { useTranslate } from '@/i18n/use-translate'
 type VerificationResult = { state: 'ok' | 'error'; error?: string }
 
 type LinearCardConnection = {
+  /** Changes with the owning host; the open dialog and test results belong to one host. */
+  hostKey: string
   status: LinearConnectionStatus
   checking: boolean
   connected: boolean
@@ -74,24 +76,18 @@ function PickedHostLinearIntegrationCard({
 }: {
   hostScope: SettingsHostScope
 }): React.JSX.Element {
-  const t = useTranslate()
   const host = useHostLinearConnection(hostScope)
   const scope = useIntegrationHostScope(hostScope.target)
   return (
     <LinearIntegrationCardView
       connection={{
+        hostKey: host.hostKey,
         status: host.status,
         checking: host.checking,
-        connected: !host.unreachable && host.status.connected,
+        connected: host.unreachableNote === null && host.status.connected,
         scope,
         followsHostPicker: true,
-        unreachableNote: host.unreachable
-          ? t(
-              'components.integrations.linear.hostUnreachable',
-              "Couldn't read Linear access from {{host}}. Nothing from this computer is shown in its place.",
-              { host: host.hostLabel }
-            )
-          : null,
+        unreachableNote: host.unreachableNote,
         writeBlockedNote: host.writeBlockedNote,
         recheck: host.recheck,
         test: host.test,
@@ -119,6 +115,8 @@ function DefaultHostLinearIntegrationCard(): React.JSX.Element {
   return (
     <LinearIntegrationCardView
       connection={{
+        // The store already fences the default host's state; a reconnect must not close the dialog.
+        hostKey: 'default',
         status: linearStatus,
         checking: !contextMatches || !linearStatusChecked,
         connected: contextMatches && linearStatus.connected,
@@ -155,6 +153,19 @@ function LinearIntegrationCardView({
   const [testResultByWorkspace, setTestResultByWorkspace] = useState<
     Record<string, VerificationResult>
   >({})
+  const { hostKey } = connection
+  const [shownHostKey, setShownHostKey] = useState(hostKey)
+  if (shownHostKey !== hostKey) {
+    setShownHostKey(hostKey)
+    setDialogOpen(false)
+    setTestingWorkspaceId(null)
+    setTestResultByWorkspace({})
+  }
+  // An answer for the host just left must not mark this host's workspace.
+  const latestHostKey = useRef(hostKey)
+  useEffect(() => {
+    latestHostKey.current = hostKey
+  }, [hostKey])
 
   const workspaces = linearStatus.workspaces ?? []
   const subordinateRowClass = useIntegrationSubordinateRowClass('flex items-center gap-3')
@@ -168,7 +179,7 @@ function LinearIntegrationCardView({
         { description: errorMessage(error) }
       )
     }
-    if (mountedRef.current) {
+    if (mountedRef.current && latestHostKey.current === hostKey) {
       setTestResultByWorkspace({})
     }
   }
@@ -182,7 +193,7 @@ function LinearIntegrationCardView({
       return next
     })
     const result = await connection.test(workspaceId)
-    if (!mountedRef.current) {
+    if (!mountedRef.current || latestHostKey.current !== hostKey) {
       return
     }
     setTestResultByWorkspace((prev) => ({
@@ -308,7 +319,7 @@ function LinearIntegrationCardView({
                     variant="outline"
                     size="sm"
                     onClick={() => void handleTest(workspace.id)}
-                    disabled={testing}
+                    disabled={testing || writeBlockedNote !== null}
                   >
                     {testing ? (
                       <>
@@ -366,6 +377,8 @@ function LinearIntegrationCardView({
       </IntegrationCardDetails>
 
       <LinearApiKeyDialog
+        // A typed key and a pending answer belong to the host the dialog was opened for.
+        key={hostKey}
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         connectLabel="Add Linear access"
