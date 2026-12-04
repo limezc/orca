@@ -26,15 +26,15 @@ export async function readLinearHostWritePin(
     : null
 }
 
-/** `admissionSignal` drops a read not yet sent once the card that asked is gone. */
+/** `signal` ends a read, queued or sent, once the card that asked is gone. */
 export async function readLinearStatusForTarget(
   target: RuntimeClientTarget,
-  admissionSignal: AbortSignal
+  signal: AbortSignal
 ): Promise<LinearConnectionStatus> {
   return target.kind === 'environment'
     ? callRuntimeRpc<LinearConnectionStatus>(target, 'linear.status', undefined, {
         timeoutMs: 15_000,
-        admissionSignal
+        signal
       })
     : window.api.linear.status()
 }
