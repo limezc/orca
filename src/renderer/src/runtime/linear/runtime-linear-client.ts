@@ -100,15 +100,24 @@ export async function linearStatus(
   return linearStatusForTarget(getLinearRuntimeTarget(settings), options)
 }
 
+// A reconnected or re-paired host is not the one an earlier read was sent to.
+function statusReadHost(target: RuntimeClientTarget): string {
+  const environmentId = target.kind === 'environment' ? target.environmentId : null
+  return `${getEnvironmentRuntimeContextKey(environmentId)}@${
+    environmentId ? getRuntimeEnvironmentRevision(environmentId) : ''
+  }`
+}
+
+/** After a change on the host, a read started before it must not answer a view that opens later. */
+export function forgetLinearStatusReadsUnderWay(target: RuntimeClientTarget): void {
+  statusReadsUnderWay.delete(statusReadHost(target))
+}
+
 export async function linearStatusForTarget(
   target: RuntimeClientTarget,
   options?: LinearStatusReadOptions
 ): Promise<LinearConnectionStatus> {
-  // A reconnected or re-paired host is not the one an earlier read was sent to.
-  const environmentId = target.kind === 'environment' ? target.environmentId : null
-  const host = `${getEnvironmentRuntimeContextKey(environmentId)}@${
-    environmentId ? getRuntimeEnvironmentRevision(environmentId) : ''
-  }`
+  const host = statusReadHost(target)
   let read = options?.join ? statusReadsUnderWay.get(host) : undefined
   if (!read) {
     const started: StatusReadUnderWay = {
@@ -141,6 +150,10 @@ export async function linearStatusForTarget(
       () => {
         joined.readers -= 1
         if (joined.readers <= 0) {
+          // Dropped at once, so a reader arriving in the same turn starts its own read.
+          if (statusReadsUnderWay.get(host) === joined) {
+            statusReadsUnderWay.delete(host)
+          }
           joined.admission.abort()
         }
       },

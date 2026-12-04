@@ -10,6 +10,7 @@ import {
   linearDisconnectForTarget,
   linearTestConnectionForTarget
 } from '@/runtime/linear/runtime-linear-account-client'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { runtimeHostConnectionStateForEntry } from '@/runtime/hosts/connections/runtime-host-connection-state'
 import { useEnvironmentRuntimeContextKey } from '@/runtime/hosts/observations/provider-runtime-context'
 import {
@@ -202,8 +203,8 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
     (shown.state === 'loading' || (environmentId !== null && writes.setting.state === 'loading'))
   // This computer (and a paired browser's own server) is changed as before: only another host
   // has to say first that it checks who asks.
-  const acceptsWrites =
-    environmentId === null || (writes.setting.state === 'ready' && writes.setting.value)
+  const gated = environmentId !== null && !isWebClientLocation()
+  const acceptsWrites = !gated || (writes.setting.state === 'ready' && writes.setting.value)
   const hostNow = { reachable: !unreachable, acceptsWrites }
   return {
     hostKey,
@@ -225,9 +226,7 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
           )
         : null,
     writeBlockedNote:
-      environmentId !== null && writes.setting.state === 'ready' && !writes.setting.value
-        ? unsupportedNote
-        : null,
+      gated && writes.setting.state === 'ready' && !writes.setting.value ? unsupportedNote : null,
     recheck: () => {
       writes.retry()
       nextReadFresh.current = true
@@ -246,7 +245,7 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       try {
         const result = await linearConnectForTarget(target, apiKey, admission.pin)
         if (result.ok) {
-          announceLinearAccessChange(hostKey, environmentId)
+          announceLinearAccessChange(hostKey, target, { added: result })
         }
         return result
       } catch (error) {
@@ -263,12 +262,13 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
         const result = await linearTestConnectionForTarget(target, workspaceId, admission.pin)
         // A passing test can re-file the key under another workspace; a key the provider refuses
         // is dropped. Other failures change nothing on the host.
-        if (
-          result.ok ||
+        if (result.ok) {
+          announceLinearAccessChange(hostKey, target, { added: result })
+        } else if (
           looksLikeAuthError(result.error) ||
           isIntegrationCredentialDecryptionError(result.error)
         ) {
-          announceLinearAccessChange(hostKey, environmentId)
+          announceLinearAccessChange(hostKey, target)
         }
         return result
       } catch (error) {
@@ -281,7 +281,7 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
         throw new Error(refusalFor(admission))
       }
       await linearDisconnectForTarget(target, workspaceId, admission.pin)
-      announceLinearAccessChange(hostKey, environmentId, { removedWorkspaceId: workspaceId })
+      announceLinearAccessChange(hostKey, target, { removedWorkspaceId: workspaceId })
     }
   }
 }
