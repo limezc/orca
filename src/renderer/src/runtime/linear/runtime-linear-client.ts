@@ -78,20 +78,41 @@ function normalizeLinearIssueCollectionResult(
   }
 }
 
+/** `join`: share a status read of the same host that is already under way (two views opening
+ *  together). Never set it for a read that must postdate a change. */
+export type LinearStatusReadOptions = { join?: boolean }
+
+const statusReadsUnderWay = new Map<string, Promise<LinearConnectionStatus>>()
+
 export async function linearStatus(
-  settings: RuntimeLinearSettings
+  settings: RuntimeLinearSettings,
+  options?: LinearStatusReadOptions
 ): Promise<LinearConnectionStatus> {
-  return linearStatusForTarget(getLinearRuntimeTarget(settings))
+  return linearStatusForTarget(getLinearRuntimeTarget(settings), options)
 }
 
 export async function linearStatusForTarget(
-  target: RuntimeClientTarget
+  target: RuntimeClientTarget,
+  options?: LinearStatusReadOptions
 ): Promise<LinearConnectionStatus> {
-  return target.kind === 'environment'
-    ? callRuntimeRpc<LinearConnectionStatus>(target, 'linear.status', undefined, {
-        timeoutMs: 15_000
-      })
-    : window.api.linear.status()
+  const host = target.kind === 'environment' ? target.environmentId : 'local'
+  const underWay = options?.join ? statusReadsUnderWay.get(host) : undefined
+  if (underWay) {
+    return underWay
+  }
+  const read: Promise<LinearConnectionStatus> = (
+    target.kind === 'environment'
+      ? callRuntimeRpc<LinearConnectionStatus>(target, 'linear.status', undefined, {
+          timeoutMs: 15_000
+        })
+      : window.api.linear.status()
+  ).finally(() => {
+    if (statusReadsUnderWay.get(host) === read) {
+      statusReadsUnderWay.delete(host)
+    }
+  })
+  statusReadsUnderWay.set(host, read)
+  return read
 }
 
 export async function linearTestConnection(

@@ -2,7 +2,6 @@ import { callRuntimeRpc } from '../rpc/calls/runtime-rpc-call'
 import { captureRuntimeEnvironmentRequestRevision } from '../rpc/environment-revisions/runtime-environment-revision'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import { hostAcceptsIntegrationWrite } from '../../../../shared/settings/host-owned-integrations'
-import type { LinearConnectionStatus } from '../../../../shared/linear/workspace-types'
 import type { LinearConnectResult } from './runtime-linear-client'
 
 // Linear access on a host named by the caller (the Settings Host menu), never the focused default.
@@ -24,19 +23,6 @@ export async function readLinearHostWritePin(
   return hostAcceptsIntegrationWrite(reply.settings, 'linear')
     ? { expectedEnvironmentPairingRevision }
     : null
-}
-
-/** `signal` ends a read, queued or sent, once the card that asked is gone. */
-export async function readLinearStatusForTarget(
-  target: RuntimeClientTarget,
-  signal: AbortSignal
-): Promise<LinearConnectionStatus> {
-  return target.kind === 'environment'
-    ? callRuntimeRpc<LinearConnectionStatus>(target, 'linear.status', undefined, {
-        timeoutMs: 15_000,
-        signal
-      })
-    : window.api.linear.status()
 }
 
 /** A paired browser's own host is its server; whether that server takes Linear access changes. */

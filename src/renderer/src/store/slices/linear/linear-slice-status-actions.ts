@@ -170,7 +170,9 @@ export function readLinearAccountStatus(
     }
     request.queued = false
     try {
-      const status = await linearStatus(scope.settings)
+      // A plain check when a view opens may share a read another view just started; a forced
+      // one, or one that follows a change, never does.
+      const status = await linearStatus(scope.settings, { join: !afterRead && !force })
       if (!current()) {
         return null
       }
