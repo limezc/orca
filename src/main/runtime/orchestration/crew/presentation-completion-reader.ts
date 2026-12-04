@@ -1,7 +1,7 @@
 import type { OrchestrationDb } from '../db/orchestration-db'
 import type { PresentationDispatchCandidate } from '../db/dispatch-context/presentation-completion-source'
 import { readFilePresentationCompletions } from '../db/reader-worker/presentation-completion-read'
-import { readProjectionDebt } from './orchestration-projection-debt'
+import { readProjectionDebt, readProjectionExternalVersion } from './orchestration-projection-debt'
 import type { PresentationDispatchIndex } from './presentation-dispatch-index'
 
 const COMPLETION_REFRESH_DELAY_MS = 1_000
@@ -48,7 +48,7 @@ export class PresentationCompletionReader {
   }
 
   rowsDuringTransaction(now: number): PresentationDispatchCandidate[] {
-    const version = this.db.db.pragma('data_version', { simple: true })
+    const version = readProjectionExternalVersion(this.db)
     const published = this.ready ?? this.lastCompleted
     if (
       !published ||
