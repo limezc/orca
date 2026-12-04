@@ -2,7 +2,7 @@ import { useAppStore } from '@/store/index'
 import { getInflightStatusRequest } from '@/store/slices/linear/linear-slice-request-state'
 import { getEnvironmentRuntimeContextKey } from '@/runtime/hosts/observations/provider-runtime-context'
 import {
-  readLinearHostWritePin,
+  linearHostWritePin,
   type LinearHostWritePin
 } from '@/runtime/linear/runtime-linear-account-client'
 
@@ -32,20 +32,17 @@ export function announceLinearAccessChange(
 
 export type WriteAdmission = { pin?: LinearHostWritePin } | 'unsupported' | 'unreachable'
 
-/** Asked right before each change or test, so a host that changed since the card loaded is not
- *  written blind. `browserWrites`: a paired browser's own host is its server, already asked when
- *  the card loaded; asking again could answer for another server than the one the call reaches. */
-export async function admitLinearWrite(
+/** Checked right before each change or test against what the card last learned from the host
+ *  (re-read whenever contact is regained); the host itself refuses a caller it does not accept. */
+export function admitLinearWrite(
   environmentId: string | null,
-  browserWrites: boolean
-): Promise<WriteAdmission> {
-  if (!environmentId) {
-    return browserWrites ? {} : 'unsupported'
-  }
-  try {
-    const pin = await readLinearHostWritePin(environmentId)
-    return pin ? { pin } : 'unsupported'
-  } catch {
+  host: { reachable: boolean; acceptsWrites: boolean }
+): WriteAdmission {
+  if (!host.reachable) {
     return 'unreachable'
   }
+  if (!host.acceptsWrites) {
+    return 'unsupported'
+  }
+  return environmentId ? { pin: linearHostWritePin(environmentId) } : {}
 }

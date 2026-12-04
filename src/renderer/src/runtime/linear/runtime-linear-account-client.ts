@@ -6,23 +6,13 @@ import type { LinearConnectResult } from './runtime-linear-client'
 
 // Linear access on a host named by the caller (the Settings Host menu), never the focused default.
 
-/** The pairing that said it takes Linear access changes; a write is not sent to a re-paired host. */
+/** The pairing the card's host was checked under; a write is not sent to a host re-paired since. */
 export type LinearHostWritePin = { expectedEnvironmentPairingRevision: number | undefined }
 
-/** Asks the host, right before a write, whether it takes Linear access changes; null when it does not. */
-export async function readLinearHostWritePin(
-  environmentId: string
-): Promise<LinearHostWritePin | null> {
-  const expectedEnvironmentPairingRevision = captureRuntimeEnvironmentRequestRevision(environmentId)
-  const reply = await callRuntimeRpc<{ settings: Record<string, unknown> }>(
-    { kind: 'environment', environmentId },
-    'settings.get',
-    undefined,
-    { timeoutMs: 15_000, expectedEnvironmentPairingRevision }
-  )
-  return hostAcceptsIntegrationWrite(reply.settings, 'linear')
-    ? { expectedEnvironmentPairingRevision }
-    : null
+export function linearHostWritePin(environmentId: string): LinearHostWritePin {
+  return {
+    expectedEnvironmentPairingRevision: captureRuntimeEnvironmentRequestRevision(environmentId)
+  }
 }
 
 /** A paired browser's own host is its server; whether that server takes Linear access changes. */

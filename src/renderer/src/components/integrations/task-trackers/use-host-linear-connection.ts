@@ -101,9 +101,9 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
     s.linearStatusContextKey === hostContextKey && s.linearStatusChecked ? s.linearStatus : null
   )
   const [read, setRead] = useState<{ hostKey: string; read: HostRead } | null>(null)
-  // `fresh`: a read that follows a change must not share one started before it.
-  const [attempt, setAttempt] = useState({ count: 0, fresh: false })
-  const recheckCount = attempt.count
+  const [recheckCount, setRecheckCount] = useState(0)
+  // The next read follows a change or a Re-check, so it must not share one started before it.
+  const nextReadFresh = useRef(false)
   // A paired browser asks its server whether it takes changes; the store does not carry that.
   const [browserHostWrites, setBrowserHostWrites] = useState<boolean | 'unread' | null>(null)
   useEffect(() => {
@@ -135,18 +135,27 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
         setRead({ hostKey, read: next })
       }
     }
-    // Shares the read the page's own refresh starts when the default host is the picked one.
-    void linearStatusForTarget(
-      environmentId ? { kind: 'environment', environmentId } : { kind: 'local' },
-      { join: !attempt.fresh }
-    ).then(
-      (status) => settle({ state: 'ready', status }),
-      () => settle({ state: 'error' })
-    )
+    const fresh = nextReadFresh.current
+    nextReadFresh.current = false
+    const abandoned = new AbortController()
+    // After this commit's effects, so the page's own refresh of the default host (a parent effect)
+    // has started and the card shares that read instead of sending a second one.
+    void Promise.resolve()
+      .then(() =>
+        linearStatusForTarget(
+          environmentId ? { kind: 'environment', environmentId } : { kind: 'local' },
+          { join: !fresh, admissionSignal: abandoned.signal }
+        )
+      )
+      .then(
+        (status) => settle({ state: 'ready', status }),
+        () => settle({ state: 'error' })
+      )
     const listeners = accessChangeListeners.get(hostKey) ?? new Set()
     const applyChange = ({ removedWorkspaceId }: AccessChange): void => {
       if (removedWorkspaceId === undefined) {
-        setAttempt((prev) => ({ count: prev.count + 1, fresh: true }))
+        nextReadFresh.current = true
+        setRecheckCount((count) => count + 1)
         return
       }
       // A removal needs no read: the host's answer is the row gone.
@@ -166,12 +175,13 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
     accessChangeListeners.set(hostKey, listeners.add(applyChange))
     return () => {
       current = false
+      abandoned.abort()
       listeners.delete(applyChange)
       if (listeners.size === 0) {
         accessChangeListeners.delete(hostKey)
       }
     }
-  }, [environmentId, hostKey, available, storeShown, attempt, regainedContact])
+  }, [environmentId, hostKey, available, storeShown, recheckCount, regainedContact])
 
   const shown: HostRead = stored
     ? // The store keeps a "not connected" placeholder for a host it could not read.
@@ -209,7 +219,13 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       ? writes.setting.state === 'ready' && !writes.setting.value
       : browserHost && browserHostWrites === false
 
-  const admitsLocalWrites = !browserHost || browserHostWrites === true
+  const hostNow = {
+    reachable: !unreachable,
+    acceptsWrites:
+      environmentId !== null
+        ? writes.setting.state === 'ready' && writes.setting.value
+        : !browserHost || browserHostWrites === true
+  }
   return {
     hostKey,
     hostLabel,
@@ -232,7 +248,8 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
     writeBlockedNote: refusesWrites ? unsupportedNote : null,
     recheck: () => {
       writes.retry()
-      setAttempt((prev) => ({ count: prev.count + 1, fresh: true }))
+      nextReadFresh.current = true
+      setRecheckCount((count) => count + 1)
       if (storeShown) {
         void useAppStore.getState().checkLinearConnection(true)
         return
@@ -240,7 +257,7 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       setRead(null)
     },
     connect: async (apiKey) => {
-      const admission = await admitLinearWrite(environmentId, admitsLocalWrites)
+      const admission = admitLinearWrite(environmentId, hostNow)
       if (typeof admission === 'string') {
         return { ok: false, error: refusalFor(admission) }
       }
@@ -259,7 +276,7 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
     },
     test: async (workspaceId) => {
       // A test can replace or drop the stored key, so it is admitted like a change.
-      const admission = await admitLinearWrite(environmentId, admitsLocalWrites)
+      const admission = admitLinearWrite(environmentId, hostNow)
       if (typeof admission === 'string') {
         return { ok: false, error: refusalFor(admission) }
       }
@@ -281,7 +298,7 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       }
     },
     disconnect: async (workspaceId) => {
-      const admission = await admitLinearWrite(environmentId, admitsLocalWrites)
+      const admission = admitLinearWrite(environmentId, hostNow)
       if (typeof admission === 'string') {
         throw new Error(refusalFor(admission))
       }

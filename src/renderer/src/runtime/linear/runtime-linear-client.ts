@@ -8,6 +8,7 @@ import type {
   LinearWorkspaceSelection
 } from '../../../../shared/linear/workspace-types'
 import { callRuntimeRpc } from '../rpc/calls/runtime-rpc-call'
+import { getEnvironmentRuntimeContextKey } from '../hosts/observations/provider-runtime-context'
 import { runtimeEnvironmentSupportsCapability } from '../rpc/compatibility/runtime-capability-proof'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import {
@@ -78,9 +79,10 @@ function normalizeLinearIssueCollectionResult(
   }
 }
 
-/** `join`: share a status read of the same host that is already under way (two views opening
- *  together). Never set it for a read that must postdate a change. */
-export type LinearStatusReadOptions = { join?: boolean }
+/** `join`: share a status read of the same host session that is already under way (two views
+ *  opening together); never set it for a read that must postdate a change. `admissionSignal`
+ *  drops a read not yet sent once its only reader is gone; such a read is never shared. */
+export type LinearStatusReadOptions = { join?: boolean; admissionSignal?: AbortSignal }
 
 const statusReadsUnderWay = new Map<string, Promise<LinearConnectionStatus>>()
 
@@ -95,18 +97,26 @@ export async function linearStatusForTarget(
   target: RuntimeClientTarget,
   options?: LinearStatusReadOptions
 ): Promise<LinearConnectionStatus> {
-  const host = target.kind === 'environment' ? target.environmentId : 'local'
+  // A reconnected host is a new session: its read must not be answered by the old session's.
+  const host = getEnvironmentRuntimeContextKey(
+    target.kind === 'environment' ? target.environmentId : null
+  )
   const underWay = options?.join ? statusReadsUnderWay.get(host) : undefined
   if (underWay) {
     return underWay
   }
-  const read: Promise<LinearConnectionStatus> = (
+  const admissionSignal = options?.admissionSignal
+  const send = (): Promise<LinearConnectionStatus> =>
     target.kind === 'environment'
       ? callRuntimeRpc<LinearConnectionStatus>(target, 'linear.status', undefined, {
-          timeoutMs: 15_000
+          timeoutMs: 15_000,
+          ...(admissionSignal ? { admissionSignal } : {})
         })
       : window.api.linear.status()
-  ).finally(() => {
+  if (admissionSignal) {
+    return send()
+  }
+  const read: Promise<LinearConnectionStatus> = send().finally(() => {
     if (statusReadsUnderWay.get(host) === read) {
       statusReadsUnderWay.delete(host)
     }
