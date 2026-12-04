@@ -1,9 +1,19 @@
 import type { ManagedProviderProcess } from '../../provider-process/managed-provider-process'
 import type { ProviderRelay } from './provider-relay'
+import { PROVIDER_RELAY_SPAWN_UNPROVEN } from '../protocol/daemon-errors'
 import type {
   ProviderProcessCloseResult,
   ProviderProcessTree
 } from '../../provider-process/provider-process-close'
+
+export function countProviderRelayStates(relays: ReadonlyMap<string, ProviderRelay>) {
+  let [runningRelays, outstandingRelays] = [0, 0]
+  for (const relay of relays.values()) {
+    runningRelays += Number(relay.live)
+    outstandingRelays += Number(!relay.reclaimable)
+  }
+  return { liveRelays: relays.size, runningRelays, outstandingRelays }
+}
 
 /** Tracks in-flight closes and unproven descendant-tree teardown so a relay stays retryable. */
 export class ProviderRelayCloseState {
@@ -75,4 +85,14 @@ export async function closeRelayForRemoval(
   const removable = (): boolean =>
     finishedOnly ? relay.reclaimable : !relay.live && relay.closeState.canRemove(wasLive, result)
   return removable() && (await relay.drainExitForClose()) && removable()
+}
+
+export async function settleCanceledRelaySpawn(
+  relay: ProviderRelay,
+  hasChild: boolean,
+  hostDisposed: boolean
+): Promise<void> {
+  if (hasChild && (hostDisposed || !(await closeRelayForRemoval(relay, undefined, false)))) {
+    throw new Error(PROVIDER_RELAY_SPAWN_UNPROVEN)
+  }
 }

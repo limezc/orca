@@ -193,8 +193,11 @@ export function buildPooledSharedServerConfig(
     spawnProcess?: SpawnAcpSharedServerProcess
   },
   input: AcpSharedServerOpenInput,
-  cleanupTemp: (() => Promise<void>) | undefined,
-  hooks: Pick<AcpSharedServerConfig, 'onFreed' | 'onRetired' | 'onStopping'>
+  cleanupTemp: AcpSharedServerConfig['cleanupTemp'],
+  hooks: Pick<
+    AcpSharedServerConfig,
+    'onFreed' | 'onRetired' | 'onStopping' | 'managed' | 'relayPlacement'
+  >
 ): AcpSharedServerConfig {
   return {
     clientInfo: input.clientInfo,

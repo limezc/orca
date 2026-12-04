@@ -19,7 +19,7 @@ export function spawnTokenFromEnvironBlock(
 }
 
 export async function readEchoedAgentSessionSpawnToken(
-  identity: AgentSessionProcessIdentity,
+  identity: Pick<AgentSessionProcessIdentity, 'pid'>,
   platform: NodeJS.Platform = process.platform
 ): Promise<string | null> {
   if (platform !== 'linux') {

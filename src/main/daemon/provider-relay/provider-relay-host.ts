@@ -9,7 +9,11 @@ import {
   TOOL_RELAY_FRONT_REQUIREMENT
 } from '../protocol/daemon-provider-relay-protocol'
 import { ProviderRelay } from './provider-relay'
-import { closeRelayForRemoval } from './provider-relay-close-state'
+import {
+  closeRelayForRemoval,
+  countProviderRelayStates,
+  settleCanceledRelaySpawn
+} from './provider-relay-close-state'
 import { ProviderRelayDetachedCap } from './provider-relay-detached-cap'
 import { ProviderRelayEndedRetention } from './provider-relay-ended-retention'
 import type { ProviderRelayStream } from './provider-relay-attachment'
@@ -94,12 +98,7 @@ export class ProviderRelayHost {
   }
 
   sessionCounts(): { liveRelays: number; runningRelays: number; outstandingRelays: number } {
-    let [runningRelays, outstandingRelays] = [0, 0]
-    for (const relay of this.relays.values()) {
-      runningRelays += Number(relay.live)
-      outstandingRelays += Number(!relay.reclaimable)
-    }
-    return { liveRelays: this.liveCount, runningRelays, outstandingRelays }
+    return countProviderRelayStates(this.relays)
   }
 
   async spawn(
@@ -179,10 +178,12 @@ export class ProviderRelayHost {
     relay.pending.kept.configure(keep)
     this.relays.set(relayId, this.byChat.add(relay))
     this.windowsJobs.bindRelay(relayId, relay)
+    this.cap.spawned(relay)
     await managed.child.ready?.catch(() => {})
     managed.child.off('error', onSpawnError)
     // Shutdown during the launch closes this agent; the caller must not be told it runs.
     if (this.disposed || !this.options.acceptsWork()) {
+      await settleCanceledRelaySpawn(relay, managed.child.pid !== undefined, this.disposed)
       this.remove(relay)
       return { refused: 'unavailable' }
     }
@@ -198,7 +199,6 @@ export class ProviderRelayHost {
       }
     }
     this.options.log('relay-spawned', { relayId, pid })
-    this.cap.spawned(relay)
     return { relayId, pid }
   }
 
@@ -319,15 +319,15 @@ export class ProviderRelayHost {
     return this.relays.get(relay.relayId) === relay
   }
 
-  private removeIfFinished(relay: ProviderRelay): void {
+  private removeIfFinished = (relay: ProviderRelay): void =>
     void (relay.finished && this.remove(relay))
-  }
 
   private remove(relay: ProviderRelay): void {
     this.retention.clear(relay)
     this.toolRelayFront?.forgetKept(relay.relayId)
     this.windowsJobs.retire(relay.relayId)
     if (this.registered(relay)) {
+      this.cap.forget(relay)
       this.byChat.removeFrom(this.relays, relay)
       void relay.dispose()
       this.options.onLiveCountChanged()

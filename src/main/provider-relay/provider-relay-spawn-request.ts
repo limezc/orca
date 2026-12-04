@@ -12,10 +12,38 @@ import {
 import { processEnvWithoutAgentSession } from '../../shared/agent-launch/startup/parent-agent-session-env'
 import { resolveProviderExecPath } from '../provider-process/provider-exec-path'
 import { inspectMacProcessCodeIdentity } from '../daemon/executable-host/macos/daemon-mac-code-identity'
+import type { ProviderRelayLaunch } from './provider-relay-launch'
 import {
   missingProviderRelayCapability,
+  traceProviderRelayLaunchFallback,
   traceProviderRelayCapabilityFallback
 } from './provider-relay-capability-fallback'
+
+export async function prepareProviderRelaySpawn(
+  launch: ProviderProcessLaunch,
+  client: DaemonClient | null,
+  appVersion: string,
+  relay: ProviderRelayLaunch
+) {
+  if (!client) {
+    return traceProviderRelayLaunchFallback('no daemon client')
+  }
+  const spec = providerRelaySpawnSpec(launch, client, appVersion, relay)
+  if (!spec) {
+    return traceProviderRelayLaunchFallback('no relay spec')
+  }
+  if (!(await daemonMayRelayIn(client, spec.cwd, relay.servesManyFolders === true))) {
+    return traceProviderRelayLaunchFallback('daemon may not relay in this folder')
+  }
+  const identity = client.getDaemonIdentity()
+  if (!relay.beforeSpawn) {
+    return { spec, identity, client }
+  }
+  if (!identity?.launchNonce) {
+    return traceProviderRelayLaunchFallback('daemon start unavailable')
+  }
+  return { spec: await relay.beforeSpawn(spec, identity), identity, client }
+}
 
 /** What the daemon is asked to spawn for a chat's agent; null where it can't relay. */
 export function providerRelaySpawnSpec(

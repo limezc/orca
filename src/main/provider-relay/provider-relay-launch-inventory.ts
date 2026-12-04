@@ -2,9 +2,8 @@ import type { DaemonClient } from '../daemon/transport/client/daemon-client'
 import type { ProviderRelayInfo } from '../daemon/protocol/daemon-provider-relay-protocol'
 import { withTimeout } from '../../shared/concurrency/promise-timeout-fallback'
 import { providerRelayChannel, type ProviderRelayChannel } from './provider-relay-channel'
-import { readFile } from 'node:fs/promises'
 import { isNewerDaemonRelayClient } from '../daemon/providers/routing/daemon-newer-protocol-relay-clients'
-import { spawnTokenFromEnvironBlock } from '../runtime/agent-session/ownership/agent-session-spawn-token-readback'
+import { readEchoedAgentSessionSpawnToken } from '../runtime/agent-session/ownership/agent-session-spawn-token-readback'
 import { serveKeptToolGrants } from '../bots/tool-relay/kept-tool-grants'
 import { scheduleProviderRelayRelist } from './provider-relay-relist'
 import { providerRelayRunAskUnfenced, providerRelayRunUnknown } from './provider-relay-run-verdicts'
@@ -174,7 +173,10 @@ function sharedTokenRead(chatKey: string, info: ProviderRelayInfo): Promise<stri
   }
   const entry = {
     relayId: info.relayId,
-    read: info.pid !== null && info.exit === null ? readSpawnToken(info.pid) : Promise.resolve(null)
+    read:
+      info.pid !== null && info.exit === null
+        ? readEchoedAgentSessionSpawnToken({ pid: info.pid })
+        : Promise.resolve(null)
   }
   tokenReads.set(chatKey, entry)
   void entry.read.finally(() => {
@@ -185,13 +187,6 @@ function sharedTokenRead(chatKey: string, info: ProviderRelayInfo): Promise<stri
   return entry.read
 }
 
-async function readSpawnToken(pid: number): Promise<string | null> {
-  if (process.platform !== 'linux') {
-    return null
-  }
-  return readFile(`/proc/${pid}/environ`, 'utf-8').then(spawnTokenFromEnvironBlock, () => null)
-}
-
 /** Linux only (where identity probes read it back); elsewhere the start time proves identity. */
 export function keptProviderRelaySpawnToken(chatKey: string): string | null {
   return listed.has(chatKey) ? (spawnTokens.get(chatKey) ?? null) : null
@@ -200,9 +195,8 @@ export function keptProviderRelaySpawnToken(chatKey: string): string | null {
 /** One daemon start's listing, shared by every caller and fresh this long after it settles. */
 const INSTANCE_LISTING_FRESH_MS = 2_000
 type InstanceListing = {
+  startedAt: number
   settledAt: number
-  /** Only an answer is reused; an unanswered listing is asked again by the next caller. */
-  answered: boolean
   listing: Promise<ReadonlyMap<string, ProviderRelayInfo> | null>
   /** The answer's cleanup, run once by the first ask that acts on it; an observer never runs it. */
   kept: Promise<void> | null
@@ -225,9 +219,11 @@ export async function listProviderRelayInstance(
   client: DaemonClient,
   instance: string,
   fresh = false,
-  observe = false
+  observe = false,
+  /** Absence is proof only if the query started after the caller knew the relay existed. */
+  after = Number.NEGATIVE_INFINITY
 ): Promise<ReadonlyMap<string, ProviderRelayInfo> | null> {
-  const entry = instanceListing(client, instance, fresh)
+  const entry = instanceListing(client, instance, fresh, after)
   const listing = await entry.listing
   if (listing && !observe) {
     if (!entry.kept) {
@@ -242,20 +238,26 @@ export async function listProviderRelayInstance(
   return listing
 }
 
-function instanceListing(client: DaemonClient, instance: string, fresh: boolean): InstanceListing {
+function instanceListing(
+  client: DaemonClient,
+  instance: string,
+  fresh: boolean,
+  after: number
+): InstanceListing {
   const cached = instanceListings.get(instance)
   if (
     cached &&
+    cached.startedAt > after &&
     (cached.settledAt === Number.POSITIVE_INFINITY ||
       cached.cleaning ||
-      (!fresh && cached.answered && Date.now() - cached.settledAt < INSTANCE_LISTING_FRESH_MS))
+      (!fresh && cached.answer && Date.now() - cached.settledAt < INSTANCE_LISTING_FRESH_MS))
   ) {
     return cached
   }
   const channel = providerRelayChannel(client)
   const entry: InstanceListing = {
+    startedAt: performance.timeOrigin + performance.now(),
     settledAt: Number.POSITIVE_INFINITY,
-    answered: false,
     listing: Promise.resolve(null),
     kept: null,
     cleaning: false,
@@ -273,7 +275,6 @@ function instanceListing(client: DaemonClient, instance: string, fresh: boolean)
         return null
       }
       entry.keep = () => keep(channel, result.relays)
-      entry.answered = true
       entry.answer = new Map(result.relays.map((info) => [info.relayId, info]))
       return entry.answer
     })

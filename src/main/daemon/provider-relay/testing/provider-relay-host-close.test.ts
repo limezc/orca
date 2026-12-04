@@ -440,4 +440,78 @@ describe('ProviderRelayHost.close', () => {
     expect(state.proveTreeExited({ root: 'exited', tree: 'unverifiable' })).toBe(false)
     expect(state.treeCloseUnproven).toBe(true)
   })
+
+  it('keeps a spawned relay indexed when work admission closes during child readiness and close is unproven', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orca-relay-host-retire-race-'))
+    tempDirs.push(dir)
+
+    let accepting = true
+    let resolveReady = (): void => {}
+    const ready = new Promise<void>((resolve) => {
+      resolveReady = resolve
+    })
+    let markSpawnStarted = (): void => {}
+    const spawnStarted = new Promise<void>((resolve) => {
+      markSpawnStarted = resolve
+    })
+    const closeResults: ProviderProcessCloseResult[] = [
+      { root: 'live', tree: null },
+      { root: 'exited', tree: 'exited' }
+    ]
+    const host = new ProviderRelayHost({
+      runtimeDir: dir,
+      appVersion: '1.0.0',
+      entryPath: null,
+      platform: 'linux',
+      acceptsWork: () => accepting,
+      onLiveCountChanged: () => {},
+      log: () => {},
+      prepareDirectory: async () => ({
+        directory: dir,
+        spawn: () => {
+          const proc = fakeManagedProcess(
+            () => closeResults.shift() ?? { root: 'exited', tree: 'exited' }
+          )
+          proc.child.ready = ready
+          markSpawnStarted()
+          return proc
+        },
+        reaper: () => ({
+          capture: async () => {},
+          reap: async () => 'exited',
+          treeVerdict: 'exited',
+          forcedReapAttempted: false
+        })
+      })
+    })
+
+    const spawning = host.spawn(
+      {
+        command: '/usr/bin/agy',
+        args: ['acp'],
+        cwd: dir,
+        env: {},
+        ownerExecutable: '/usr/local/bin/orca-provider-exec'
+      },
+      'acp-shared:antigravity:attempt-retire-race',
+      undefined,
+      'acp-shared:antigravity'
+    )
+    await spawnStarted
+    // Admission closes while child.ready is still pending.
+    accepting = false
+    resolveReady()
+
+    await expect(spawning).rejects.toThrow('Provider relay started but its exit is unproven')
+    // Unproven close must keep the relay indexed and counted as outstanding.
+    const listed = host.list().relays
+    expect(listed).toHaveLength(1)
+    expect(keptProviderRelayOutstanding(listed[0])).toBe(true)
+    expect(host.sessionCounts().outstandingRelays).toBe(1)
+
+    // Once a subsequent close proves exit, the relay is removed.
+    await expect(host.close(listed[0].relayId, undefined)).resolves.toBe(true)
+    expect(host.list().relays).toHaveLength(0)
+    await host.dispose()
+  })
 })
