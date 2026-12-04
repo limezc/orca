@@ -11,21 +11,21 @@ export type AccessChange = { removedWorkspaceId?: string }
 // that host then applies the change.
 export const accessChangeListeners = new Map<string, Set<(change: AccessChange) => void>>()
 
-/** The store's own actions change the default host and apply the reply in memory, with no re-read. */
-export function storeHoldsHost(environmentId: string | null): boolean {
-  return (
-    useAppStore.getState().linearStatusContextKey === getEnvironmentRuntimeContextKey(environmentId)
-  )
-}
-
+/** A picked-host change is sent to that host by name, never through the store's default-host
+ *  actions: the default may have moved since the card was drawn. The store is only told to re-read. */
 export function announceLinearAccessChange(
   hostKey: string,
   environmentId: string | null,
   change: AccessChange = {}
 ): void {
   accessChangeListeners.get(hostKey)?.forEach((listener) => listener(change))
-  // A store read of this host still on its way may predate the change.
-  if (getInflightStatusRequest()?.contextKey === getEnvironmentRuntimeContextKey(environmentId)) {
+  const hostContextKey = getEnvironmentRuntimeContextKey(environmentId)
+  // Tasks and the pickers show the store's copy when this host is the default one; a read of it
+  // still on its way may predate the change.
+  if (
+    useAppStore.getState().linearStatusContextKey === hostContextKey ||
+    getInflightStatusRequest()?.contextKey === hostContextKey
+  ) {
     void useAppStore.getState().checkLinearConnection(true)
   }
 }

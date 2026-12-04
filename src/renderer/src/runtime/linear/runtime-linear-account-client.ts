@@ -1,7 +1,6 @@
 import { callRuntimeRpc } from '../rpc/calls/runtime-rpc-call'
 import { captureRuntimeEnvironmentRequestRevision } from '../rpc/environment-revisions/runtime-environment-revision'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
-import { hostAcceptsIntegrationWrite } from '../../../../shared/settings/host-owned-integrations'
 import type { LinearConnectResult } from './runtime-linear-client'
 
 // Linear access on a host named by the caller (the Settings Host menu), never the focused default.
@@ -13,17 +12,6 @@ export function linearHostWritePin(environmentId: string): LinearHostWritePin {
   return {
     expectedEnvironmentPairingRevision: captureRuntimeEnvironmentRequestRevision(environmentId)
   }
-}
-
-/** A paired browser's own host is its server; whether that server takes Linear access changes. */
-export async function readBrowserHostLinearWrites(): Promise<boolean> {
-  const reply = await callRuntimeRpc<{ settings: Record<string, unknown> }>(
-    { kind: 'local' },
-    'settings.get',
-    undefined,
-    { timeoutMs: 15_000 }
-  )
-  return hostAcceptsIntegrationWrite(reply.settings, 'linear')
 }
 
 export async function linearConnectForTarget(
@@ -43,14 +31,15 @@ export async function linearConnectForTarget(
 
 export async function linearTestConnectionForTarget(
   target: RuntimeClientTarget,
-  workspaceId: string
+  workspaceId: string,
+  pin?: LinearHostWritePin
 ): Promise<LinearConnectResult> {
   return target.kind === 'environment'
     ? callRuntimeRpc<LinearConnectResult>(
         target,
         'linear.testConnection',
         { workspaceId },
-        { timeoutMs: 30_000 }
+        { timeoutMs: 30_000, ...pin }
       )
     : window.api.linear.testConnection({ workspaceId })
 }

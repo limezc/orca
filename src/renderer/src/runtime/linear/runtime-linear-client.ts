@@ -9,6 +9,7 @@ import type {
 } from '../../../../shared/linear/workspace-types'
 import { callRuntimeRpc } from '../rpc/calls/runtime-rpc-call'
 import { getEnvironmentRuntimeContextKey } from '../hosts/observations/provider-runtime-context'
+import { getRuntimeEnvironmentRevision } from '../rpc/environment-revisions/runtime-environment-revision'
 import { runtimeEnvironmentSupportsCapability } from '../rpc/compatibility/runtime-capability-proof'
 import type { RuntimeClientTarget } from '../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import {
@@ -80,11 +81,17 @@ function normalizeLinearIssueCollectionResult(
 }
 
 /** `join`: share a status read of the same host session that is already under way (two views
- *  opening together); never set it for a read that must postdate a change. `admissionSignal`
- *  drops a read not yet sent once its only reader is gone; such a read is never shared. */
-export type LinearStatusReadOptions = { join?: boolean; admissionSignal?: AbortSignal }
+ *  opening together); never set it for a read that must postdate a change. `leaving`: aborts when
+ *  this reader goes away; a read not yet sent is dropped once every reader of it has left. */
+export type LinearStatusReadOptions = { join?: boolean; leaving?: AbortSignal }
 
-const statusReadsUnderWay = new Map<string, Promise<LinearConnectionStatus>>()
+type StatusReadUnderWay = {
+  result: Promise<LinearConnectionStatus>
+  admission: AbortController
+  /** Readers still waiting; a reader with no `leaving` signal keeps the read for good. */
+  readers: number
+}
+const statusReadsUnderWay = new Map<string, StatusReadUnderWay>()
 
 export async function linearStatus(
   settings: RuntimeLinearSettings,
@@ -97,32 +104,50 @@ export async function linearStatusForTarget(
   target: RuntimeClientTarget,
   options?: LinearStatusReadOptions
 ): Promise<LinearConnectionStatus> {
-  // A reconnected host is a new session: its read must not be answered by the old session's.
-  const host = getEnvironmentRuntimeContextKey(
-    target.kind === 'environment' ? target.environmentId : null
-  )
-  const underWay = options?.join ? statusReadsUnderWay.get(host) : undefined
-  if (underWay) {
-    return underWay
-  }
-  const admissionSignal = options?.admissionSignal
-  const send = (): Promise<LinearConnectionStatus> =>
-    target.kind === 'environment'
-      ? callRuntimeRpc<LinearConnectionStatus>(target, 'linear.status', undefined, {
-          timeoutMs: 15_000,
-          ...(admissionSignal ? { admissionSignal } : {})
-        })
-      : window.api.linear.status()
-  if (admissionSignal) {
-    return send()
-  }
-  const read: Promise<LinearConnectionStatus> = send().finally(() => {
-    if (statusReadsUnderWay.get(host) === read) {
-      statusReadsUnderWay.delete(host)
+  // A reconnected or re-paired host is not the one an earlier read was sent to.
+  const environmentId = target.kind === 'environment' ? target.environmentId : null
+  const host = `${getEnvironmentRuntimeContextKey(environmentId)}@${
+    environmentId ? getRuntimeEnvironmentRevision(environmentId) : ''
+  }`
+  let read = options?.join ? statusReadsUnderWay.get(host) : undefined
+  if (!read) {
+    const started: StatusReadUnderWay = {
+      result: Promise.resolve({ connected: false, viewer: null }),
+      admission: new AbortController(),
+      readers: 0
     }
-  })
-  statusReadsUnderWay.set(host, read)
-  return read
+    started.result = (
+      target.kind === 'environment'
+        ? callRuntimeRpc<LinearConnectionStatus>(target, 'linear.status', undefined, {
+            timeoutMs: 15_000,
+            admissionSignal: started.admission.signal
+          })
+        : window.api.linear.status()
+    ).finally(() => {
+      if (statusReadsUnderWay.get(host) === started) {
+        statusReadsUnderWay.delete(host)
+      }
+    })
+    statusReadsUnderWay.set(host, started)
+    read = started
+  }
+  const joined = read
+  if (!options?.leaving) {
+    joined.readers = Number.POSITIVE_INFINITY
+  } else {
+    joined.readers += 1
+    options.leaving.addEventListener(
+      'abort',
+      () => {
+        joined.readers -= 1
+        if (joined.readers <= 0) {
+          joined.admission.abort()
+        }
+      },
+      { once: true }
+    )
+  }
+  return joined.result
 }
 
 export async function linearTestConnection(

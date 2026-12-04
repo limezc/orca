@@ -26,6 +26,8 @@ describe('linear_not_connected recovery', () => {
     expect(text).toContain('selected by --environment build-vm')
     expect(text).toContain('Settings > Integrations > Linear')
     expect(text).not.toContain('linear connect --environment')
+    // The server's shell may differ from this one's, so no pipeline is printed for it.
+    expect(text).not.toMatch(/printf|\$env:/)
   })
 
   it('never echoes a pairing code', () => {

@@ -8,10 +8,8 @@ import {
 import {
   linearConnectForTarget,
   linearDisconnectForTarget,
-  linearTestConnectionForTarget,
-  readBrowserHostLinearWrites
+  linearTestConnectionForTarget
 } from '@/runtime/linear/runtime-linear-account-client'
-import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { runtimeHostConnectionStateForEntry } from '@/runtime/hosts/connections/runtime-host-connection-state'
 import { useEnvironmentRuntimeContextKey } from '@/runtime/hosts/observations/provider-runtime-context'
 import {
@@ -36,7 +34,6 @@ import {
   accessChangeListeners,
   admitLinearWrite,
   announceLinearAccessChange,
-  storeHoldsHost,
   type AccessChange
 } from './linear-host-access-changes'
 
@@ -77,7 +74,6 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
   const hostKey = environmentId ?? LOCAL_HOST_KEY
   const hostContextKey = useEnvironmentRuntimeContextKey(environmentId)
   const hostLabel = useScopeServerName(target) ?? getLocalExecutionHostLabel()
-  const browserHost = environmentId === null && isWebClientLocation()
   const hostConnected = useRuntimeHostStatusSelector(environmentId, (entry) =>
     environmentId ? isConnectedRuntimeHostState(runtimeHostConnectionStateForEntry(entry)) : true
   )
@@ -104,21 +100,6 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
   const [recheckCount, setRecheckCount] = useState(0)
   // The next read follows a change or a Re-check, so it must not share one started before it.
   const nextReadFresh = useRef(false)
-  // A paired browser asks its server whether it takes changes; the store does not carry that.
-  const [browserHostWrites, setBrowserHostWrites] = useState<boolean | 'unread' | null>(null)
-  useEffect(() => {
-    if (!browserHost) {
-      return
-    }
-    let current = true
-    void readBrowserHostLinearWrites().then(
-      (accepted) => current && setBrowserHostWrites(accepted),
-      () => current && setBrowserHostWrites('unread')
-    )
-    return () => {
-      current = false
-    }
-  }, [browserHost, recheckCount])
   const storedObserved = useAppStore((s) => s.linearStatusObserved)
   const storeShown = stored !== null
   // A slower answer to an earlier read, or one from the host just left, must not undo a later one.
@@ -130,9 +111,19 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       return
     }
     let current = true
+    const removedSinceRead = new Set<string>()
     const settle = (next: HostRead): void => {
       if (current && loaded === generation.current) {
-        setRead({ hostKey, read: next })
+        setRead({
+          hostKey,
+          read:
+            next.state === 'ready' && removedSinceRead.size > 0
+              ? {
+                  state: 'ready',
+                  status: withoutLinearAccountWorkspaces(next.status, [...removedSinceRead])
+                }
+              : next
+        })
       }
     }
     const fresh = nextReadFresh.current
@@ -144,7 +135,7 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       .then(() =>
         linearStatusForTarget(
           environmentId ? { kind: 'environment', environmentId } : { kind: 'local' },
-          { join: !fresh, admissionSignal: abandoned.signal }
+          { join: !fresh, leaving: abandoned.signal }
         )
       )
       .then(
@@ -158,8 +149,9 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
         setRecheckCount((count) => count + 1)
         return
       }
-      // A removal needs no read: the host's answer is the row gone.
-      generation.current += 1
+      // A removal needs no read: the host's answer is the row gone. A read still on its way (it
+      // may predate the removal) settles into the same patch.
+      removedSinceRead.add(removedWorkspaceId)
       setRead((prev) =>
         prev?.hostKey === hostKey && prev.read.state === 'ready'
           ? {
@@ -204,28 +196,15 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
         })
   const settingsUnreadable = environmentId !== null && writes.setting.state === 'error'
   const unreachable =
-    !available ||
-    shown.state === 'error' ||
-    settingsUnreadable ||
-    browserHostWrites === 'unread' ||
-    (contact.lost && !hostConnected)
+    !available || shown.state === 'error' || settingsUnreadable || (contact.lost && !hostConnected)
   const checking =
     !unreachable &&
-    (shown.state === 'loading' ||
-      (environmentId !== null && writes.setting.state === 'loading') ||
-      (browserHost && browserHostWrites === null))
-  const refusesWrites =
-    environmentId !== null
-      ? writes.setting.state === 'ready' && !writes.setting.value
-      : browserHost && browserHostWrites === false
-
-  const hostNow = {
-    reachable: !unreachable,
-    acceptsWrites:
-      environmentId !== null
-        ? writes.setting.state === 'ready' && writes.setting.value
-        : !browserHost || browserHostWrites === true
-  }
+    (shown.state === 'loading' || (environmentId !== null && writes.setting.state === 'loading'))
+  // This computer (and a paired browser's own server) is changed as before: only another host
+  // has to say first that it checks who asks.
+  const acceptsWrites =
+    environmentId === null || (writes.setting.state === 'ready' && writes.setting.value)
+  const hostNow = { reachable: !unreachable, acceptsWrites }
   return {
     hostKey,
     hostLabel,
@@ -245,7 +224,10 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
             { host: hostLabel }
           )
         : null,
-    writeBlockedNote: refusesWrites ? unsupportedNote : null,
+    writeBlockedNote:
+      environmentId !== null && writes.setting.state === 'ready' && !writes.setting.value
+        ? unsupportedNote
+        : null,
     recheck: () => {
       writes.retry()
       nextReadFresh.current = true
@@ -260,9 +242,6 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       const admission = admitLinearWrite(environmentId, hostNow)
       if (typeof admission === 'string') {
         return { ok: false, error: refusalFor(admission) }
-      }
-      if (storeHoldsHost(environmentId)) {
-        return useAppStore.getState().connectLinear(apiKey)
       }
       try {
         const result = await linearConnectForTarget(target, apiKey, admission.pin)
@@ -280,15 +259,14 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       if (typeof admission === 'string') {
         return { ok: false, error: refusalFor(admission) }
       }
-      if (storeHoldsHost(environmentId)) {
-        return useAppStore.getState().testLinearConnection(workspaceId)
-      }
       try {
-        const result = await linearTestConnectionForTarget(target, workspaceId)
-        // A test drops a key the provider refuses; nothing the card shows changes otherwise.
+        const result = await linearTestConnectionForTarget(target, workspaceId, admission.pin)
+        // A passing test can re-file the key under another workspace; a key the provider refuses
+        // is dropped. Other failures change nothing on the host.
         if (
-          !result.ok &&
-          (looksLikeAuthError(result.error) || isIntegrationCredentialDecryptionError(result.error))
+          result.ok ||
+          looksLikeAuthError(result.error) ||
+          isIntegrationCredentialDecryptionError(result.error)
         ) {
           announceLinearAccessChange(hostKey, environmentId)
         }
@@ -301,9 +279,6 @@ export function useHostLinearConnection(hostScope: SettingsHostScope): HostLinea
       const admission = admitLinearWrite(environmentId, hostNow)
       if (typeof admission === 'string') {
         throw new Error(refusalFor(admission))
-      }
-      if (storeHoldsHost(environmentId)) {
-        return useAppStore.getState().disconnectLinearWorkspace(workspaceId)
       }
       await linearDisconnectForTarget(target, workspaceId, admission.pin)
       announceLinearAccessChange(hostKey, environmentId, { removedWorkspaceId: workspaceId })

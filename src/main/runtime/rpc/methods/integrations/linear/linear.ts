@@ -62,7 +62,11 @@ export const LINEAR_METHODS = [
     name: 'linear.testConnection',
     permission: 'workspace',
     params: WorkspaceSelection,
-    handler: async (params, { runtime }) => runtime.linearTestConnection(params?.workspaceId)
+    // A test replaces the stored key on success and drops one the provider refuses.
+    handler: async (params, context) => {
+      assertIntegrationCredentialCaller(context, LINEAR_ACCESS_CHANGE_REFUSAL)
+      return context.runtime.linearTestConnection(params?.workspaceId)
+    }
   }),
   defineMethod({
     name: 'linear.searchIssues',

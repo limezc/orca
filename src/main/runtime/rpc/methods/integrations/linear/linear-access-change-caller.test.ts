@@ -11,7 +11,9 @@ const person = [ORCHESTRATION_PERSON_APPROVALS_CLIENT_CAPABILITY]
 const writes = [
   ['linear.connect', { apiKey: 'lin_api_test' }],
   ['linear.disconnect', { workspaceId: 'ws-1' }],
-  ['linear.selectWorkspace', { workspaceId: 'ws-1' }]
+  ['linear.selectWorkspace', { workspaceId: 'ws-1' }],
+  // A test replaces the stored key on success and drops one the provider refuses.
+  ['linear.testConnection', { workspaceId: 'ws-1' }]
 ] as const
 // What each transport stamps; none of it comes from request params.
 const refused: Record<string, RpcDispatchStreamingOptions> = {
@@ -44,10 +46,11 @@ it('changes Linear access only for a person or the host’s own CLI', async () =
     getRuntimeId: () => 'runtime-test',
     linearConnect: vi.fn(async () => ({ ok: true })),
     linearDisconnect: vi.fn(async () => ({ ok: true })),
-    linearSelectWorkspace: vi.fn(async () => ({ connected: true }))
+    linearSelectWorkspace: vi.fn(async () => ({ connected: true })),
+    linearTestConnection: vi.fn(async () => ({ ok: true }))
   }
   const dispatcher = new RpcDispatcher({
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the dispatcher reads the runtime id; these handlers call only the three stubbed methods.
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the dispatcher reads the runtime id; these handlers call only the stubbed methods.
     runtime: runtime as unknown as OrcaRuntimeService,
     methods: LINEAR_METHODS
   })
@@ -56,7 +59,8 @@ it('changes Linear access only for a person or the host’s own CLI', async () =
   const stored = () =>
     runtime.linearConnect.mock.calls.length +
     runtime.linearDisconnect.mock.calls.length +
-    runtime.linearSelectWorkspace.mock.calls.length
+    runtime.linearSelectWorkspace.mock.calls.length +
+    runtime.linearTestConnection.mock.calls.length
 
   for (const [who, options] of Object.entries(refused)) {
     for (const [method, params] of writes) {
@@ -84,5 +88,5 @@ it('changes Linear access only for a person or the host’s own CLI', async () =
       clientKind: 'mobile'
     })
   ).resolves.toMatchObject({ ok: true })
-  expect(stored()).toBe(7)
+  expect(stored()).toBe(9)
 })
