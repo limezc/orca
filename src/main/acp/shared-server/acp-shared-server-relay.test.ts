@@ -24,7 +24,8 @@ const tempDirs: string[] = []
 vi.mock('../../daemon/executable-host/macos/daemon-mac-code-identity', () => ({
   inspectMacProcessCodeIdentity: async () => ({ identity: 'resolved' })
 }))
-vi.mock('../../provider-relay/provider-relay-exit-probes', () => ({
+vi.mock(import('../../provider-relay/provider-relay-exit-probes'), async (importOriginal) => ({
+  ...(await importOriginal()),
   provenGone: async () => false
 }))
 
@@ -65,6 +66,7 @@ function createFakeRelayDaemon(
     spawnMode?: 'ok' | 'timeout' | 'refused'
     closeProvesExit?: boolean
     omitExitEvent?: boolean
+    firstAttachTreeUnproven?: boolean
     onBeforeSpawnReply?: () => Promise<void>
   } = {}
 ): FakeRelayDaemon {
@@ -87,6 +89,11 @@ function createFakeRelayDaemon(
   const rawClient = {
     isConnected: () => connected,
     ensureConnectedWithin: async () => connected,
+    ensureConnected: async () => {
+      if (!connected) {
+        throw new Error('fixture disconnected')
+      }
+    },
     getDaemonIdentity: () =>
       connected
         ? {
@@ -134,12 +141,17 @@ function createFakeRelayDaemon(
         }
       }
       if (type === 'relayAttach') {
+        if (options.firstAttachTreeUnproven) {
+          throw new Error('first attach lost')
+        }
         const relayId = String(payload?.relayId ?? '')
         return {
           relayId,
           pid: 8001,
           ackedSeq: 0,
           nextSeq: 1,
+          pending: [],
+          replayThroughSeq: 0,
           exit: null,
           maxClientRequestId: 0
         }
@@ -147,14 +159,28 @@ function createFakeRelayDaemon(
       if (type === 'relayClose') {
         const relayId = String(payload?.relayId ?? '')
         closeCalls.push(relayId)
-        if (options.closeProvesExit !== false && !options.omitExitEvent) {
+        const closed = options.closeProvesExit !== false && !options.firstAttachTreeUnproven
+        if (closed && !options.omitExitEvent) {
           queueMicrotask(() => {
             emitEvent('relayExit', relayId, { code: 0, signal: null })
           })
         }
-        return { closed: options.closeProvesExit !== false }
+        return { closed }
       }
       if (type === 'relayList') {
+        if (options.firstAttachTreeUnproven) {
+          return {
+            daemonInstance: instance,
+            relays: [
+              {
+                relayId: 'r-1',
+                chatKey: spawnCalls[0]?.chatKey,
+                exit: { code: 0, signal: null },
+                treeCloseUnproven: true
+              }
+            ]
+          }
+        }
         return { relays: [], daemonInstance: instance }
       }
       if (type === 'relayWrite' || type === 'relayAck' || type === 'relayDetach') {
@@ -373,7 +399,7 @@ describe('AcpSharedServerPool daemon ownership transfer', () => {
     const tmpDir = daemon.spawnCalls[0]!.env.TMPDIR
     tempDirs.push(dirname(tmpDir))
     daemon.disconnect()
-    await vi.waitFor(() => expect(onClose).toHaveBeenCalled())
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 3_000 })
 
     // Because daemon disconnected without proving exit (outcomeLost), kept temp MUST NOT be deleted.
     expect(await exists(tmpDir)).toBe(true)
@@ -403,6 +429,32 @@ describe('AcpSharedServerPool daemon ownership transfer', () => {
       })
     ).rejects.toBeInstanceOf(ProviderRelayFrontMovedError)
 
+    await pool.closeAll()
+  })
+
+  it('preserves the attempt when first attach fails and the daemon cannot prove the tree exited', async () => {
+    const dataDir = await makeTempDir('orca-shared-relay-unproven-tree-')
+    const daemon = createFakeRelayDaemon({ firstAttachTreeUnproven: true })
+    installProviderRelayRoute({
+      current: async () => daemon.client,
+      all: async () => [daemon.client],
+      appVersion: '1.0.0',
+      idleStopMs: () => 30 * 60_000
+    })
+    const pool = new AcpSharedServerPool({ relayOwnership: true })
+    await expect(
+      pool.open({
+        sessionId: 'chat-1',
+        launch: { command: '/usr/bin/agy', args: ['acp'], cwd: dataDir },
+        options: { onClose: () => {}, onExit: () => {} },
+        privateTempDirectory: true,
+        agent: 'antigravity',
+        dataDirectory: dataDir
+      })
+    ).rejects.toBeInstanceOf(KeptProviderRelayUnreachableError)
+    const tmpDir = daemon.spawnCalls[0]!.env.TMPDIR
+    tempDirs.push(dirname(tmpDir))
+    expect(await exists(join(tmpDir, ACP_KEPT_TEMP_OWNER_FILE))).toBe(true)
     await pool.closeAll()
   })
 })

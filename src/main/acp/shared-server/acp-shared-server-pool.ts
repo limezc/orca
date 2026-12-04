@@ -299,7 +299,12 @@ export function resolveAcpSharedServerPool(
   const pool =
     deps.sharedServerPool ??
     (deps.spec.sharedServer && deps.connect === createAcpAgentConnection
-      ? new AcpSharedServerPool()
+      ? new AcpSharedServerPool({
+          relayOwnership:
+            deps.spec.agent === 'antigravity' &&
+            Boolean(process.env.ORCA_E2E_USER_DATA_DIR) &&
+            process.env.ORCA_E2E_AGY_RELAY_OWNERSHIP === '1'
+        })
       : undefined)
   pool?.watchRetire(deps.spec.launchAccount?.onSharedServersRetire)
   return pool

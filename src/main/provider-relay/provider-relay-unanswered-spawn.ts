@@ -120,11 +120,13 @@ export async function spawnSettlingUnanswered(
     if (!unanswered) {
       return { refused: 'unavailable' }
     }
-    const now = Date.now()
-    pruneExpired(now)
-    // Moved to the back, keeping the map in deadline order.
-    unresolved.delete(chatKey)
-    unresolved.set(chatKey, { until: now + UNANSWERED_SPAWN_ENDED_MS, listed: false })
+    if (!recordSpawn) {
+      const now = Date.now()
+      pruneExpired(now)
+      // Moved to the back, keeping the map in deadline order.
+      unresolved.delete(chatKey)
+      unresolved.set(chatKey, { until: now + UNANSWERED_SPAWN_ENDED_MS, listed: false })
+    }
     // Never a direct start in its place: the daemon may still start this one.
     return await settle(channel, chatKey, recordSpawn)
   }

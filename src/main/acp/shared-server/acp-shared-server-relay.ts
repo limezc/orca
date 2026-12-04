@@ -33,7 +33,6 @@ type AcpSharedServerRelayedLaunchResult =
       kind: 'relayed'
       managed: AcpSharedServerProcess
       placement: AcpSharedServerRelayPlacement
-      cleanupTemp: () => Promise<void>
     }
 
 class PreSpawnCanceledError extends Error {}
@@ -144,14 +143,15 @@ export async function launchRelayedSharedServerProcess(input: {
     throw new KeptProviderRelayUnreachableError(chatKey)
   }
   relayed.child.releaseOutput()
+  const managed = withRelayExitProof(relayed.managed, folder, relayed.child.noteOwnerExited)
+  managed.onExit(() => void folder.removeIfProvenExited(true))
   return {
     kind: 'relayed',
-    managed: withRelayExitProof(relayed.managed, folder, relayed.child.noteOwnerExited),
+    managed,
     placement: {
       ...placement,
       ...(serverStartTimeMs !== null ? { agentStartTimeMs: serverStartTimeMs } : {})
-    },
-    cleanupTemp: () => folder.removeIfProvenExited(true)
+    }
   }
 }
 

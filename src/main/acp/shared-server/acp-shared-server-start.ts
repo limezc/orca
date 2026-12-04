@@ -62,10 +62,11 @@ export async function startAcpSharedServer(
       await server.close().catch(() => false)
       return
     }
-    const closed = await relayed?.managed.close().catch(() => null)
-    if (!relayed || closed?.root === 'exited') {
-      await (relayed?.cleanupTemp ?? temp?.cleanupTemp)?.().catch(() => undefined)
+    if (relayed) {
+      await relayed.managed.close().catch(() => null)
+      return
     }
+    await temp?.cleanupTemp().catch(() => undefined)
   }
   try {
     if (!relayed && !assertActive()) {
@@ -74,7 +75,7 @@ export async function startAcpSharedServer(
     }
     server = new AcpSharedServer(
       { ...spec, launch: temp?.launch ?? spec.launch },
-      buildPooledSharedServerConfig(config, input, relayed?.cleanupTemp ?? temp?.cleanupTemp, {
+      buildPooledSharedServerConfig(config, input, temp?.cleanupTemp, {
         ...serverHooks,
         ...(relayed && { managed: relayed.managed, relayPlacement: relayed.placement })
       })

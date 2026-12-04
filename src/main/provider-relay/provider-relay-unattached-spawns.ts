@@ -6,6 +6,8 @@ import { provenGone } from './provider-relay-exit-probes'
 import { retainProviderRelay, settleProviderRelay } from './provider-relay-ownership'
 import { KeptProviderRelayUnreachableError } from './provider-relay-kept-rebind'
 import { providerRelayAgentShared } from './provider-relay-shared-agents'
+import { keptProviderRelayOutstanding } from './provider-relay-launch-inventory'
+import type { ProviderRelayLaunch } from './provider-relay-launch'
 import { readProcessStartTimeMs } from '../runtime/agent-session/ownership/agent-session-process-identity-probe'
 
 type UnattachedSpawn = {
@@ -29,7 +31,10 @@ const unattached = new Map<string, UnattachedSpawn>()
  * the spawn since a disconnect clears it.
  */
 export async function endUnattachedProviderRelaySpawn(
-  launch: { chatKey: string; markers: { agent: string } },
+  launch: Pick<ProviderRelayLaunch, 'recordSpawn'> & {
+    chatKey: string
+    markers: { agent: string }
+  },
   channel: ProviderRelayChannel,
   spawned: { relayId: string; pid: number; daemonInstance?: string },
   daemon: DaemonEndpointIdentity | null
@@ -50,7 +55,7 @@ export async function endUnattachedProviderRelaySpawn(
         ? { pid: daemon.pid, startedAtMs: daemon.startedAtMs }
         : null
   }
-  if (!providerRelayAgentShared(launch.markers.agent)) {
+  if (!launch.recordSpawn && !providerRelayAgentShared(launch.markers.agent)) {
     unattached.set(chatKey, spawn)
   }
   await settle(chatKey, spawn)
@@ -102,7 +107,7 @@ async function provenEnded(spawn: UnattachedSpawn): Promise<boolean> {
     ) {
       settleProviderRelay(instance, relayId)
     }
-    return !info || info.exit !== null
+    return !info || !keptProviderRelayOutstanding(info)
   }
   // Its daemon start no longer answers here: only it and its agent both proven gone end the run.
   const { daemon } = spawn
