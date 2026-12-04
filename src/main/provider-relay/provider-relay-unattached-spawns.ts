@@ -6,7 +6,6 @@ import { provenGone } from './provider-relay-exit-probes'
 import { retainProviderRelay, settleProviderRelay } from './provider-relay-ownership'
 import { KeptProviderRelayUnreachableError } from './provider-relay-kept-rebind'
 import { providerRelayAgentShared } from './provider-relay-shared-agents'
-import { keptProviderRelayOutstanding } from './provider-relay-launch-inventory'
 import type { ProviderRelayLaunch } from './provider-relay-launch'
 import { readProcessStartTimeMs } from '../runtime/agent-session/ownership/agent-session-process-identity-probe'
 
@@ -107,7 +106,7 @@ async function provenEnded(spawn: UnattachedSpawn): Promise<boolean> {
     ) {
       settleProviderRelay(instance, relayId)
     }
-    return !info || !keptProviderRelayOutstanding(info)
+    return !info || (info.exit !== null && info.treeCloseUnproven !== true)
   }
   // Its daemon start no longer answers here: only it and its agent both proven gone end the run.
   const { daemon } = spawn

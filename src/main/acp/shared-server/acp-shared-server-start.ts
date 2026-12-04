@@ -80,13 +80,18 @@ export async function startAcpSharedServer(
         ...(relayed && { managed: relayed.managed, relayPlacement: relayed.placement })
       })
     )
+    if (!relayed) {
+      register(server)
+    }
     input.launchGate?.retain(server)
     input.onServerSpawned?.(server)
-    if (relayed && !assertActive()) {
-      await cleanup()
-      return null
+    if (relayed) {
+      if (!assertActive()) {
+        await cleanup()
+        return null
+      }
+      register(server)
     }
-    register(server)
     return server
   } catch (error) {
     await cleanup()
